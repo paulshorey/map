@@ -47,7 +47,7 @@ pnpm db:import:kml ../../poi-usa/ushpa-sites.kml --category "Flying Site"
 | Flag                | Description                                                    |
 | ------------------- | -------------------------------------------------------------- |
 | `--category <name>` | Override category for all POIs (default: uses KML folder name) |
-| `--replace`         | Delete all existing POIs before importing                      |
+| `--replace-manual`  | First delete every directly inserted POI (`origin = 'manual'`) |
 | `--dry-run`         | Parse and preview without writing to the database              |
 
 ### How it works
@@ -67,8 +67,8 @@ pnpm db:import:kml poi-usa/ushpa-sites.kml --category "Flying Site" --dry-run
 # Import, appending to existing data:
 pnpm db:import:kml poi-usa/ushpa-sites.kml --category "Flying Site"
 
-# Import, replacing all existing POIs:
-pnpm db:import:kml poi-usa/ushpa-sites.kml --category "Flying Site" --replace
+# Import, replacing every directly inserted (manual) POI:
+pnpm db:import:kml poi-usa/ushpa-sites.kml --category "Flying Site" --replace-manual
 ```
 
 ---
@@ -116,8 +116,8 @@ pnpm db:import:json path/to/pois.json --category "Flying Site"
 # Preview only (no database write):
 pnpm db:import:json path/to/pois.json --dry-run
 
-# Replace all existing data:
-pnpm db:import:json path/to/pois.json --replace
+# Replace all directly inserted (manual) POIs:
+pnpm db:import:json path/to/pois.json --replace-manual
 ```
 
 ### How to use with an AI coding agent
@@ -168,8 +168,9 @@ Here's a prompt template you can give an AI agent:
 - **Category consistency**: Give the agent a list of existing categories to choose from so your data stays filterable. Current categories in use: `Park`, `Historic Site`, `Museum`, `Viewpoint`, `Restaurant`, `Shop`, `Cafe`, `Beach`, `Trail`.
 - **Coordinates**: If your source text doesn't include lat/lng, the AI can look them up by place name. Tell it to be precise (6 decimal places).
 - **Validation**: The import script validates every entry. If coordinates are missing or names are empty, those entries are skipped with a clear error message. Always use `--dry-run` first.
-- **Incremental imports**: By default, new POIs are _appended_ (no `--replace`). You can safely import multiple batches without losing existing data.
-- **Deduplication**: The import scripts do not deduplicate by name. If you import the same file twice, you'll get duplicate entries. Use `--replace` if you need a clean slate.
+- **Incremental imports**: By default, new POIs are _appended_ (no `--replace-manual`). You can safely import multiple batches without losing existing data.
+- **What `--replace-manual` deletes**: only POIs these direct tools inserted (`origin = 'manual'`): the sample seed and earlier KML/JSON imports. POIs built by the ingestion pipeline are never deleted. The import is refused, with nothing deleted, while ingested source records are matched to a manual POI, because deleting it would drop those matches. The deletion and the inserts are one transaction.
+- **Deduplication**: The import scripts do not deduplicate by name. If you import the same file twice, you'll get duplicate entries. Use `--replace-manual` to start over.
 
 ---
 

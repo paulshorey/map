@@ -2,11 +2,12 @@
  * Import POIs from a KML file (e.g. exported from Google Maps "My Maps").
  *
  * Usage:
- *   pnpm db:import:kml <file.kml> [--category "Flying Site"] [--replace] [--dry-run]
+ *   pnpm db:import:kml <file.kml> [--category "Flying Site"] [--replace-manual] [--dry-run]
  *
  * Options:
  *   --category <name>   Override category for all imported POIs (default: uses KML folder name or "Uncategorized")
- *   --replace           Delete all existing POIs before importing
+ *   --replace-manual    First delete every directly inserted POI (origin = 'manual': the sample
+ *                       seed and earlier KML/JSON imports). Pipeline-built POIs are never deleted.
  *   --dry-run           Parse and print POIs without writing to the database
  */
 
@@ -34,30 +35,41 @@ function parseArgs() {
   const args = process.argv.slice(2);
   let filePath = "";
   let category: string | undefined;
-  let replace = false;
+  let replaceManual = false;
   let dryRun = false;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--category" && args[i + 1]) {
       category = args[++i]!;
-    } else if (arg === "--replace") {
-      replace = true;
+    } else if (arg === "--replace-manual") {
+      replaceManual = true;
     } else if (arg === "--dry-run") {
       dryRun = true;
-    } else if (!arg.startsWith("--")) {
+    } else if (arg === "--replace") {
+      // Renamed so the scope is in the name; never silently fall back to appending.
+      console.error(
+        "--replace was renamed to --replace-manual: it deletes directly inserted POIs (origin = 'manual') only.",
+      );
+      process.exit(1);
+    } else if (arg === "--") {
+      // Argument separator forwarded by the root package script.
+    } else if (arg.startsWith("--")) {
+      console.error(`Unknown or incomplete option: ${arg}`);
+      process.exit(1);
+    } else {
       filePath = arg;
     }
   }
 
   if (!filePath) {
     console.error(
-      "Usage: pnpm db:import:kml <file.kml> [--category <name>] [--replace] [--dry-run]",
+      "Usage: pnpm db:import:kml <file.kml> [--category <name>] [--replace-manual] [--dry-run]",
     );
     process.exit(1);
   }
 
-  return { filePath: resolve(filePath), category, replace, dryRun };
+  return { filePath: resolve(filePath), category, replaceManual, dryRun };
 }
 
 function stripCdata(text: unknown): string {
@@ -214,7 +226,7 @@ function getFolderName(parsed: unknown): string {
 }
 
 async function main() {
-  const { filePath, category, replace, dryRun } = parseArgs();
+  const { filePath, category, replaceManual, dryRun } = parseArgs();
 
   console.log(`Reading KML file: ${filePath}`);
   const xml = readFileSync(filePath, "utf-8");
@@ -265,9 +277,9 @@ async function main() {
     return;
   }
 
-  const result = await insertPois(getDb(), pois, { replace });
+  const result = await insertPois(getDb(), pois, { replaceManual });
 
-  console.log(`\nInserted ${result.inserted} POIs into the database.${replace ? " (replaced existing data)" : ""}`);
+  console.log(`\nInserted ${result.inserted} POIs into the database.${replaceManual ? ` (replaced ${result.deletedManual} manual POIs)` : ""}`);
   if (result.failed.length > 0) {
     console.warn(`⚠ ${result.failed.length} POIs failed to insert:`);
     for (const f of result.failed) {

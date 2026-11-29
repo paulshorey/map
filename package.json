@@ -7,7 +7,7 @@
     "db:migrate": "pnpm --filter @lib/db-map db:migrate",
     "db:migrate:baseline": "pnpm --filter @lib/db-map db:migrate:baseline",
     "db:verify": "pnpm --filter @lib/db-map db:verify",
-    "db:seed": "pnpm --filter @lib/db-map db:seed",
+    "db:seed:replace-manual-pois": "pnpm --filter @lib/db-map db:seed:replace-manual-pois",
     "db:import:kml": "pnpm --filter @lib/db-map db:import:kml --",
     "db:import:json": "pnpm --filter @lib/db-map db:import:json --",
     "verify:db-contracts": "pnpm --filter @lib/db-map check-types",

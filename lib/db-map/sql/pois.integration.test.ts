@@ -1,0 +1,138 @@
+/**
+ * Direct POI inserts (the sample seed and the KML/JSON imports) may replace only what they
+ * created. Runs against the isolated location-assessment test database only.
+ */
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { randomUUID } from "node:crypto";
+import pg from "pg";
+import { insertPois, type NewPoi } from "./pois.js";
+
+const connection = process.env.MAP_LOCATION_ASSESSMENT_TEST_URL;
+const skip = !connection;
+const tag = `fixture-${randomUUID().slice(0, 8)}`;
+const category = `Manual Fixture ${tag}`;
+let pool: pg.Pool;
+
+const poi = (name: string, overrides: Partial<NewPoi> = {}): NewPoi => ({
+  name: `${tag} ${name}`,
+  category,
+  lng: 10,
+  lat: 20,
+  ...overrides,
+});
+const names = async (origin: string) =>
+  (
+    await pool.query(
+      "SELECT name FROM canonical_pois WHERE origin = $1 AND name LIKE $2 ORDER BY name",
+      [origin, `${tag} %`],
+    )
+  ).rows.map((row) => (row.name as string).slice(tag.length + 1));
+
+before(async () => {
+  if (skip) return;
+  const url = new URL(connection!);
+  assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+  assert.equal(url.pathname, "/map_location_assessment_test");
+  pool = new pg.Pool({ connectionString: connection, max: 2 });
+  await pool.query(
+    "INSERT INTO canonical_categories(slug, display_name, is_active) VALUES($1, $2, true)",
+    [tag.replace(/-/g, "_"), category],
+  );
+});
+
+after(async () => {
+  if (skip) return;
+  await pool.query("DELETE FROM research_pois WHERE name LIKE $1", [`${tag} %`]);
+  await pool.query("DELETE FROM research_sources WHERE slug = $1", [tag]);
+  await pool.query("DELETE FROM canonical_pois WHERE name LIKE $1", [`${tag} %`]);
+  await pool.query("DELETE FROM canonical_categories WHERE display_name = $1", [category]);
+  await pool.end();
+});
+
+test("replacing manual POIs leaves pipeline-built POIs and their children alone", { skip }, async () => {
+  const pipeline = (
+    await pool.query(
+      "INSERT INTO canonical_pois(name, lng, lat, origin) VALUES($1, 1, 2, 'research') RETURNING id",
+      [`${tag} pipeline`],
+    )
+  ).rows[0].id as string;
+  const categoryId = (
+    await pool.query("SELECT id FROM canonical_categories WHERE display_name = $1", [category])
+  ).rows[0].id as string;
+  await pool.query(
+    "INSERT INTO canonical_poi_categories(poi_id, category_id, is_primary) VALUES($1, $2, true)",
+    [pipeline, categoryId],
+  );
+
+  const first = await insertPois(pool, [poi("old a"), poi("old b")], { log: () => {} });
+  assert.deepEqual([first.inserted, first.failed.length, first.deletedManual], [2, 0, 0]);
+
+  const messages: string[] = [];
+  const second = await insertPois(pool, [poi("new")], {
+    replaceManual: true,
+    log: (message) => messages.push(message),
+  });
+  assert.equal(second.inserted, 1);
+  assert.ok(second.deletedManual >= 2);
+  assert.match(messages.join("\n"), /deleting \d+ directly inserted POIs .* pipeline-built POIs are not touched/);
+  assert.deepEqual(await names("manual"), ["new"]);
+  assert.deepEqual(await names("research"), ["pipeline"]);
+  const kept = await pool.query(
+    "SELECT count(*)::int AS n FROM canonical_poi_categories WHERE poi_id = $1",
+    [pipeline],
+  );
+  assert.equal(kept.rows[0].n, 1);
+  const linked = await pool.query(
+    `SELECT p.primary_category_id = c.category_id AS same FROM canonical_pois p
+     JOIN canonical_poi_categories c ON c.poi_id = p.id AND c.is_primary WHERE p.name = $1`,
+    [`${tag} new`],
+  );
+  assert.equal(linked.rows[0].same, true);
+});
+
+test("an unknown category or a failing row leaves no POI behind", { skip }, async () => {
+  const before = await names("manual");
+  const result = await insertPois(
+    pool,
+    [
+      poi("unknown category", { category: `No Such Category ${tag}` }),
+      poi("bad precision", { date_precision: "century" }),
+      poi("good"),
+    ],
+    { log: () => {} },
+  );
+  assert.equal(result.inserted, 1);
+  assert.deepEqual(result.failed.map((failure) => failure.index), [0, 1]);
+  assert.match(result.failed[0]!.error, /Unknown POI category/);
+  assert.deepEqual(await names("manual"), [...before, "good"].sort());
+});
+
+test("replacement is refused, deleting nothing, while a source record is matched to a manual POI", { skip }, async () => {
+  await insertPois(pool, [poi("matched")], { log: () => {} });
+  const manual = (
+    await pool.query("SELECT id FROM canonical_pois WHERE name = $1", [`${tag} matched`])
+  ).rows[0].id as string;
+  const source = (
+    await pool.query("INSERT INTO research_sources(slug, name) VALUES($1, $1) RETURNING id", [tag])
+  ).rows[0].id;
+  const id = randomUUID();
+  await pool.query(
+    `INSERT INTO research_pois(id, source_id, source_record_id, name, name_normalized, raw,
+       category_slugs, is_poi, normalization_state, canonical_poi_id)
+     VALUES($1::uuid, $2, $1::text, $3, $3, '{}', ARRAY[]::text[], true, 'active', $4)`,
+    [id, source, `${tag} record`, manual],
+  );
+  const before = await names("manual");
+
+  await assert.rejects(
+    insertPois(pool, [poi("never inserted")], { replaceManual: true, log: () => {} }),
+    /Refusing to replace manual POIs: 1 of \d+ have ingested source records matched to them/,
+  );
+  assert.deepEqual(await names("manual"), before);
+
+  await pool.query("DELETE FROM research_pois WHERE id = $1", [id]);
+  const retried = await insertPois(pool, [], { replaceManual: true, log: () => {} });
+  assert.ok(retried.deletedManual >= before.length);
+  assert.deepEqual(await names("manual"), []);
+});

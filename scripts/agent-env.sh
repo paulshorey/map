@@ -571,7 +571,7 @@ migrate_and_prepare() {
     if [[ "${SEED}" -eq 1 ]]; then
       if [[ "${LOCAL_DB}" -eq 1 ]]; then
         log "Seeding sample map POIs into the local database."
-        pnpm db:seed
+        pnpm db:seed:replace-manual-pois
       else
         warn "Refusing --seed against a remote/shared DB_MAP_URL. Use --local-db if you need fixtures."
       fi
