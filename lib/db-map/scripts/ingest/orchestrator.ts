@@ -18,7 +18,11 @@ import { Execution, lockSource, type AttemptResult } from "./execution.js";
 import { runGeocode } from "./geocode.js";
 import { runEmbed } from "./embed.js";
 import { runMatch } from "./match.js";
-import { isProviderRunaway, PROVIDER_RUNAWAY_CODE } from "./provider-guard.js";
+import {
+  isProviderRunaway,
+  providerGuard,
+  PROVIDER_RUNAWAY_CODE,
+} from "./provider-guard.js";
 import { ingestConfig } from "./config.js";
 import { verifyLineage } from "./verify.js";
 import { readFile } from "node:fs/promises";
@@ -1086,9 +1090,16 @@ export function resolveResumeOptions(
 /**
  * The stop reason a failed run is saved with. Deliberate stops keep their own name so status
  * and the queue can tell them apart; everything else is a stage error.
+ *
+ * A tripped runaway guard decides the reason whatever error surfaced: a database write that
+ * failed while the stop was being recorded replaces the guard's error, and the run must still
+ * not be resumed as a lost connection.
  */
-export function failureStopReason(error: unknown): string {
-  if (isProviderRunaway(error)) return PROVIDER_RUNAWAY_CODE;
+export function failureStopReason(
+  error: unknown,
+  guardTripped = providerGuard.snapshot().tripped !== null,
+): string {
+  if (guardTripped || isProviderRunaway(error)) return PROVIDER_RUNAWAY_CODE;
   const code = (error as { code?: string })?.code;
   return code === "provider_recovery_exhausted" || code === "systemic_unlocated"
     ? code

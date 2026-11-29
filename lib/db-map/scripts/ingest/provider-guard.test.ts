@@ -23,7 +23,7 @@ import {
 import { isTransientProviderError } from "./provider-recovery.js";
 import { recordFailure } from "./record-scheduler.js";
 import { failureStopReason } from "./orchestrator.js";
-import { isConnectivityError } from "./import-queue.js";
+import { connectivityFailure, isConnectivityError } from "./import-queue.js";
 import {
   discardUnsentRequest,
   releaseInterruptedNormalization,
@@ -241,19 +241,30 @@ test("a guard stop is terminal: not retried, not quarantined, not an interruptio
   assert.equal(failureStopReason(new Error("unrelated")), "stage_error");
 });
 
-test("a guard stop survives a failure to record the refused call", () => {
-  // Provider telemetry replaces the guard's error with the database error it hit while
-  // recording the call, keeping the guard only as `provider_error`.
+test("a guard stop survives a database failure while the stop is being recorded", () => {
   const db = { host: "db.example", port: "5432" };
   const lost = () => new Error("timeout exceeded when trying to connect");
+  // Provider telemetry replaces the guard's error with the database error it hit while
+  // recording the refused call, keeping the guard only as `provider_error`.
   const recordingFailed = Object.assign(lost(), {
     provider_error: { name: "ProviderRunawayError", code: "provider_runaway_guard" },
   });
-  assert.equal(isConnectivityError(errorDetails(lost()), db), true);
   assert.equal(isProviderRunaway(recordingFailed), true);
   assert.equal(failureStopReason(recordingFailed), "provider_runaway_guard");
+
+  // A later write (the attempt row, the task state) can fail the same way and leaves no
+  // trace of the guard on the error at all. The tripped guard itself then decides.
+  assert.equal(failureStopReason(lost()), "stage_error");
+  providerGuard.reset({ ...off, failureStreak: 1 });
+  providerGuard.admit("fireworks", [{ request: "failing" }]).failed();
+  assert.throws(() => providerGuard.admit("fireworks", [{ request: "next" }]), ProviderRunawayError);
+  assert.equal(failureStopReason(lost()), "provider_runaway_guard");
+
   // The queue resumes a run that only lost its connection; never one the guard stopped.
-  assert.equal(isConnectivityError(errorDetails(recordingFailed), db), false);
+  const saved = { status: "failed", error: errorDetails(lost()) };
+  assert.equal(connectivityFailure({ ...saved, stop_reason: "stage_error" }, db), true);
+  assert.equal(connectivityFailure({ ...saved, stop_reason: "provider_runaway_guard" }, db), false);
+  assert.equal(connectivityFailure({ ...saved, status: "paused", stop_reason: "stage_error" }, db), false);
 });
 
 test("a normalization request the guard refused is unsent: no failed request row, job handed back", async () => {
