@@ -1766,11 +1766,13 @@ export async function runOrchestration(
         console.error("Review-flag refresh failed (run ingest:review-flags --refresh):", error),
       );
     // Catch already finalized failures above; successful/paused returns finalize here.
-    await ex.finish(finalStatus, reason);
+    // A lost heartbeat changes what is stored: report what was stored, not the plan.
+    const stored = await ex.finish(finalStatus, reason);
+    if (stored) ({ status: finalStatus, reason } = stored);
     console.log(
       `Run ${ctx.runId}: ${reason}. Inspect: pnpm --filter @lib/db-map ingest:status --run ${ctx.runId}`,
     );
-    if (quotaStop.value)
+    if (quotaStop.value && finalStatus === "waiting_budget")
       console.log(
         `Daily geocoding quota reached; it resets at ${String(quotaStop.value.resets_at)}. Completed work is kept. ` +
           // No --unlimited: it would clear operator limits saved on a capped run.
