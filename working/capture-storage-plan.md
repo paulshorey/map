@@ -44,7 +44,8 @@ independent of the migration.
    agents and CI fetch without a credential, but keeps publishing the data, so it
    cannot be combined with keeping any source private under decision 2.
 4. **Threshold.** 1 MiB is recommended. Moving every capture out is simpler to
-   describe but loses diffs in pull requests and makes every test fetch.
+   describe, but small captures would no longer show as diffs in pull requests, and
+   a test or script that reads one would need a fetch or a fixture.
 5. **Repository visibility.** The repository is public while the project is
    described as a private experiment. Every capture in it is published today.
 6. **Local cleanup.** Whether to reclaim 706 MiB of unreferenced objects in the
