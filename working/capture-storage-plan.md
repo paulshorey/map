@@ -133,8 +133,10 @@ Notes on the options:
 - **git-annex** was not evaluated in depth. Its symlinked working tree is a poor
   fit for the scan, which skips symlinks.
 
-Because the design uses only the S3 API, the bucket provider can change later by
-copying the objects and changing four environment variables.
+Because the script uses only the S3 API, the objects can be copied to another
+S3-compatible provider later and the script pointed there with four environment
+variables. The protection against deletion would need a replacement: Railway
+buckets, for one, have no locks.
 
 ## Design
 
@@ -254,8 +256,9 @@ Details an implementer needs:
   Its [release notes](https://developers.cloudflare.com/r2/platform/release-notes/)
   for 2023-06-16 say `PutObject` supports SHA-256 checksums, while the compatibility
   table does not list a checksum header for `PutObject` and marks SHA-256 as
-  supported only for multipart composites. Phase 0 tries a wrong `ChecksumSHA256` on
-  one upload. Only if R2 rejects it does `add` send the header as well.
+  supported only for multipart composites. Phase 0 tries `ChecksumSHA256` with a
+  correct and a wrong value. Only if R2 accepts the first and rejects the second
+  does `add` send the header as well.
 - **Placing a file.** `fetch` downloads to a temporary name in the cache, verifies
   the hash, then renames. It places the file in the worktree under a temporary name
   and renames it, so a scan never reads a half-written capture.
@@ -336,7 +339,10 @@ create the run's file version, instead of hashing the path a second time.
 
 A resume is checked against the hash its run recorded, not against the manifest.
 Today a run cannot resume once its capture has been refreshed, because the old
-bytes are gone from the working tree. With the bucket they are not:
+bytes are gone from the working tree. With the bucket they are not. Both swaps
+below change an in-use source, so each is done under the
+[process-control procedure](../data/poi-ingestion.md#process-control-and-maintenance),
+with no worker running:
 
 1. `captures fetch --version <sha256> <path>` places the recorded version.
 2. `ingest:supervise start -- --resume <run id> --unlimited` resumes the run with
@@ -344,7 +350,10 @@ bytes are gone from the working tree. With the bucket they are not:
    [agent operations guide](../data/ingestion-agents.md) describes. Resume it
    directly: the import queue also requires the manifest's hash and would stop on
    the older version.
-3. `captures fetch --replace <path>` puts the current version back.
+3. Wait until that run has finished or been stopped and its worker has exited. The
+   start command returns while the job is still running, and the worker opens the
+   file again to extract. Then `captures fetch --replace <path>` puts the current
+   version back.
 
 While the old version is in place the path shows as changed and scans stop, which
 is the intended signal.
@@ -441,13 +450,18 @@ migration.
 
 ## Phased migration
 
+The table assumes the recommended answers: R2, size alone, a private bucket and a
+1 MiB threshold. A different threshold or a source rule changes which files phases
+1 and 3 handle, so the list is recomputed from the approved rule before phase 1. A
+different provider changes phase 0 and how objects are protected from deletion.
+
 Each phase is its own pull request. The pipeline was idle when this was written;
 phases 2 and 3 follow the
 [process-control procedure](../data/poi-ingestion.md#process-control-and-maintenance).
 
 | Phase | Change                                                                                                                                                                                                                | Check                                                                                                                                                                                                                                                                                                                                                                              | Rollback                                                |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| 0     | Owner answers decisions 1 to 4. Create the bucket, the lock rule on `sha256/` and an "Object Read & Write" token scoped to that bucket.                                                                               | With the token: one test object uploads and downloads; an upload with a wrong `Content-MD5` is rejected; a second upload to the same key is rejected both with and without `If-None-Match`, and so is a delete; an upload with a wrong `ChecksumSHA256` is tried, and the header is used only if R2 rejects it.                                                                    | Lift the lock rule and delete the bucket.               |
+| 0     | Owner answers decisions 1 to 4. Create the bucket, the lock rule on `sha256/` and an "Object Read & Write" token scoped to that bucket.                                                                               | With the token: one test object uploads and downloads; an upload with a wrong `Content-MD5` is rejected; a second upload to the same key is rejected both with and without `If-None-Match`, and so is a delete; `ChecksumSHA256` is tried with a correct and a wrong value, and the header is used only if R2 accepts the first and rejects the second.                            | Lift the lock rule and delete the bucket.               |
 | 1     | Add the script and the manifest. Upload every tracked file under `data/poi/` of 1,048,576 bytes or more: 47 files, 749,503,187 bytes at `51b6e81`. They stay tracked in Git; the script does not touch the Git index. | Each manifest hash equals the hash of the tracked blob (`git cat-file blob HEAD:<path>`). `captures verify --remote --hash` passes, so every object was downloaded and re-hashed.                                                                                                                                                                                                  | Revert the pull request. Nothing depends on it yet.     |
 | 2     | Add the shared manifest check to the scan, import queue and run start. Change the tests listed above: small fixtures, and a skip for the two that need a whole capture.                                               | Unit tests for the guard with temporary folders. Every unit test and the CI workflow pass with the 47 files moved aside. One bounded smoke of 1 to 5 records with the files in place.                                                                                                                                                                                              | Revert the pull request.                                |
 | 3     | Cut over: untrack the 47 files with `git rm --cached` and add the two CI checks. Update `data/AGENTS.md`, which says to keep raw source files committed, and the scripts that write a large capture.                  | Before merging, in the cutover branch's worktree: `captures verify --remote --hash` passes again; then, with the 47 files moved aside and an empty cache, `captures fetch` restores them, `captures verify` passes and the full-capture tests pass. After merging, in the primary checkout: `captures fetch`, `captures verify`, refresh inventory, zero missing or changed files. | Revert the commit. Git restores the files from history. |
