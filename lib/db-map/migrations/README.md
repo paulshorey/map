@@ -12,28 +12,40 @@ multi-statement query in an implicit transaction, where `CONCURRENTLY` is reject
   (`lib/ingestion/locks.ts`) from start to finish. A second run, such as another agent or a
   deploy, waits up to two minutes (`MIGRATE_LOCK_WAIT_MS`), then sees the first run's work and
   applies only what is still pending. Without the lock both runs would try the same file.
-- **Never under a running import.** Pending files are refused while an ingestion worker is
-  running, because a worker must not see the schema change beneath it. Follow
+- **Refused while an import is running.** Pending files are refused while an ingestion worker
+  is running, because a worker must not see the schema change beneath it. Follow
   [process control](../../../data/poi-ingestion.md#process-control-and-maintenance): enter
   maintenance, wait for workers to stop, then migrate. `MIGRATE_ALLOW_ACTIVE_INGEST=1`
-  overrides this for a change no worker can see. The check runs once, before the first file.
+  overrides this for a change no worker can see. The check runs once, before the first file,
+  and does not hold workers out: maintenance is what stops one from starting mid-migration.
 - **Bounded waits for table locks.** A transactional file gives up after 15 seconds
   (`MIGRATE_TABLE_LOCK_TIMEOUT_MS`) when another session holds a table it needs, and is
   rolled back. Otherwise the waiting `ALTER TABLE` would queue every later query on that
-  table behind itself. `-- cursor:no-transaction` files have no such limit.
-- **Checked history.** A changed file that was already applied stops the run. An applied file
-  missing from the checkout, or a pending file that sorts before the newest applied one, is
-  reported as a warning: the shared database is often ahead of a branch. `MIGRATE_STRICT=1`
-  turns both warnings into errors.
+  table behind itself. `-- cursor:no-transaction` files have no such limit: a
+  `CREATE INDEX CONCURRENTLY` that gave up midway would leave an invalid index.
+- **Checked history.** A file that changed after it was applied stops the run before anything
+  is applied.
+
+The run lock is a session lock, so `DB_MAP_URL` must be a direct connection, not a
+transaction-mode pooler.
+
+A `-- cursor:no-transaction` file and its history row are two separate commits. If the run
+dies between them, or the statement fails partway, the file is still pending: check for an
+invalid index (`SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid`) and drop it
+before running again.
 
 ## Deploys
 
 Railway runs `db:migrate:deploy` before each deployment starts (`.railway/railway.ts`). It
-migrates only when `main` or `prod` is the deploying branch (`RAILWAY_GIT_BRANCH`,
-override with `MIGRATE_DEPLOY_BRANCHES`). Pull-request previews share the dev database and
-skip it, so an unmerged migration is never applied by opening a pull request. A service with
-no `DB_MAP_URL` skips it too. A failed
-migration fails the deployment and leaves the previous one serving. Because the old
+migrates only in the Railway environments named `dev` and `production`
+(`RAILWAY_ENVIRONMENT_NAME`). Pull-request previews are separate environments named like
+`map-pr-113` that share the dev database; they skip it, so opening a pull request never
+applies an unmerged migration. A service with no `DB_MAP_URL` skips it too. Each skip logs
+its reason, and a successful run ends with `Migrations complete`. If Railway does not
+provide the environment name the command fails rather than skipping, so a deploy cannot
+quietly stop migrating.
+
+A failed migration fails the deployment and leaves the previous one serving. Because the old
 deployment keeps running during the migration, make each change compatible with the code
 already deployed.
 

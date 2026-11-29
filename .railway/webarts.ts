@@ -19,7 +19,7 @@ export default defineRailway((ctx) => {
         watchPatterns: ["apps/map/**", "lib/db-map/**", "lib/config/**", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "turbo.json"],
       },
       deploy: {
-        // Migrates only when `main` or `prod` is deploying; previews skip it.
+        // Migrates only in the `dev` and `production` environments; previews skip it.
         preDeployCommand: ["pnpm --filter @lib/db-map db:migrate:deploy"],
         startCommand: "pnpm --filter ./apps/map start",
         healthcheckPath: "/api/health",

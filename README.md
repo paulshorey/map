@@ -167,7 +167,7 @@ recovery steps. Agents should follow the repository's
 | Command                    | Description                                        |
 | -------------------------- | -------------------------------------------------- |
 | `pnpm db:migrate`          | Apply pending migrations (one run at a time; refused while an import is running) |
-| `pnpm db:migrate:deploy`   | Railway's pre-deploy step: the same, only for `main`/`prod` deploys |
+| `pnpm db:migrate:deploy`   | Railway's pre-deploy step: the same, only in the `dev` and `production` environments |
 | `pnpm db:migrate:baseline` | Mark baseline migration applied (legacy DBs)       |
 | `pnpm db:verify`           | Migrate, regenerate types/contracts, assert schema |
 | `pnpm db:seed`             | Seed sample POI data                               |

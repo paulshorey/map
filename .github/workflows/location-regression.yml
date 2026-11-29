@@ -68,3 +68,4 @@ jobs:
           scripts/ingest/precision-metadata.test.ts
           scripts/ingest/providers/llm.test.ts
           scripts/ingest/provider-telemetry.test.ts
+          lib/ingestion/locks.test.ts

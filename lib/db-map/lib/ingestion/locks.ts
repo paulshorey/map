@@ -67,7 +67,8 @@ export async function importQueuePresenceHolder(db: {
 
 /**
  * Held for its whole run by `db:migrate`, so two runs never apply the same file.
- * `scripts/migrate.mjs` cannot import TypeScript and reads this number from this file's text:
- * keep the declaration on one line.
+ * `scripts/migrate.mjs` runs under plain Node and cannot import TypeScript, so
+ * `scripts/migration-lock.mjs` repeats this number and the namespace; `locks.test.ts`
+ * fails when they differ.
  */
 export const MIGRATION_LOCK = 9;

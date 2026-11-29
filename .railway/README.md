@@ -197,9 +197,9 @@ Health endpoints:
 - production: `https://map-production-5966.up.railway.app/api/health`
 
 The pre-deploy command applies pending database migrations before a new deployment
-starts, and only when `main` or `prod` is the deploying branch; pull-request previews
-skip it. A failed migration fails the deployment and the previous one keeps serving.
-It refuses to run while an ingestion worker is active. See
+starts, and only in the `dev` and `production` environments; pull-request previews
+(`map-pr-<number>`) skip it. A failed migration fails the deployment and the previous one
+keeps serving. It refuses to run while an ingestion worker is active. See
 [migrations](../lib/db-map/migrations/README.md). Apply this setting to production only
 after `prod` contains the `db:migrate:deploy` script, or its deployments will fail.
 
