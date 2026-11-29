@@ -206,10 +206,15 @@ Manifest paths are listed in a generated block of the root `.gitignore`, which
 Git still tracks changes nothing, so the block is harmless before the cutover.
 After it, two checks keep the rule true:
 
-- In CI: no tracked file under `data/poi/` is 1 MiB or larger.
-- In the checkout that holds the files: every file of 1 MiB or more under
-  `data/poi/` is in the manifest. CI cannot see untracked files, so this one is
-  done by `captures status` and by the scan guard below.
+- In CI: no tracked file under `data/poi/` is 1 MiB or larger, and Git tracks no
+  path that the manifest lists. The second half catches a capture that was added to
+  the manifest while its old version stayed in Git.
+- In the checkout that holds the files: no extra file. A file under `data/poi/` is
+  extra when the scan would read it and it is neither tracked by Git nor in the
+  manifest, or when it is 1 MiB or more and not in the manifest. CI cannot see
+  untracked files, so this one is done by `captures status` and by the scan guard
+  below. A new small capture therefore has to be staged with `git add` before a
+  scan.
 
 ### Commands
 
@@ -217,15 +222,15 @@ A root script, `scripts/captures.mjs`, run as `pnpm captures <command>`. It has 
 database dependency. It uses `@aws-sdk/client-s3`, added as a root development
 dependency, with region `auto`.
 
-| Command                                | What it does                                                                                                                                           |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `pnpm captures status`                 | Lists each manifest file as present, absent or changed, and each file of 1 MiB or more that the manifest does not name as extra. Reads nothing remote. |
-| `pnpm captures fetch [path...]`        | Downloads absent files into the local cache, verifies the hash, then places them at their paths. Leaves a changed file alone and reports it.           |
-| `pnpm captures fetch --replace [path]` | For a changed file: moves the existing file into the cache under its own hash, then places the manifest version.                                       |
-| `pnpm captures verify`                 | Hashes every manifest file on disk. Exits non-zero on any absent, changed or extra file.                                                               |
-| `pnpm captures add <path>`             | Hashes a new or refreshed capture, uploads it, reads it back and compares the hash, then updates the manifest and the ignore block.                    |
-| `pnpm captures remove <path>`          | Drops the path from the manifest and the ignore block. Leaves the file on disk and the object in the bucket.                                           |
-| `pnpm captures verify --remote`        | Confirms every manifest object exists in the bucket with the right size. With `--hash`, downloads each object and compares its SHA-256.                |
+| Command                                | What it does                                                                                                                                 |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm captures status`                 | Lists each manifest file as present, absent or changed, and each extra file as defined above. Reads nothing remote.                          |
+| `pnpm captures fetch [path...]`        | Downloads absent files into the local cache, verifies the hash, then places them at their paths. Leaves a changed file alone and reports it. |
+| `pnpm captures fetch --replace [path]` | For a changed file: moves the existing file into the cache under its own hash, then places the manifest version.                             |
+| `pnpm captures verify`                 | Hashes every manifest file on disk. Exits non-zero on any absent, changed or extra file.                                                     |
+| `pnpm captures add <path>`             | Hashes a new or refreshed capture, uploads it, reads it back and compares the hash, then updates the manifest and the ignore block.          |
+| `pnpm captures remove <path>`          | Drops the path from the manifest and the ignore block. Leaves the file on disk and the object in the bucket.                                 |
+| `pnpm captures verify --remote`        | Confirms every manifest object exists in the bucket with the right size. With `--hash`, downloads each object and compares its SHA-256.      |
 
 Details an implementer needs:
 
@@ -251,8 +256,8 @@ Details an implementer needs:
 - **The Git index.** The script never stages, unstages or untracks anything. Before
   the cutover the 47 files stay tracked. After it, a tracked capture that grows past
   1 MiB needs `captures add <path>` and then `git rm --cached <path>`; `add` prints
-  that command when the path is tracked, and the CI size check fails if it is
-  skipped. A capture that shrinks below 1 MiB stays in the manifest.
+  that command when the path is tracked, and CI fails if it is skipped because
+  Git still tracks a manifest path. A capture that shrinks below 1 MiB stays in the manifest.
 - **A capture a run is reading.** `add` and `fetch --replace` change the bytes at a
   path. A run hashes the file when it starts and opens it again to extract, so a
   swap in between would let it record one version and read another. Treat both
@@ -296,8 +301,8 @@ shared helper, placed beside `hashSourceFile` in
 | Run start and resume (`orchestrator.ts`)           | Hashes the file and records the version; a resume refuses a changed file | Refuse to start when the hash is not the manifest's, and record the hash that passed the check        |
 
 "The manifest and the disk disagree" means any of: a manifest file is absent, a
-manifest file has a different hash, or a file of 1 MiB or more under `data/poi/` is
-not in the manifest. The error names the files and the command to run
+manifest file has a different hash, or there is an extra file as defined under
+[What stays in Git](#what-stays-in-git). The error names the files and the command to run
 (`captures fetch`, `captures fetch --replace` or `captures add`). The failed scan
 is still recorded in `research_ingest_inventory_scans`, as scan failures are today.
 
@@ -414,7 +419,7 @@ phases 2 and 3 follow the
 | 0     | Owner answers decisions 1 to 4. Create the bucket, the lock rule on `sha256/` and an "Object Read & Write" token scoped to that bucket.                                                                               | With the token: one test object uploads and downloads; an upload with a wrong SHA-256 is rejected; a second upload to the same key and a delete are both rejected.                                                                                                                                                                                                                 | Lift the lock rule and delete the bucket.               |
 | 1     | Add the script and the manifest. Upload every tracked file under `data/poi/` of 1,048,576 bytes or more: 47 files, 749,503,187 bytes at `51b6e81`. They stay tracked in Git; the script does not touch the Git index. | Each manifest hash equals the hash of the tracked blob (`git cat-file blob HEAD:<path>`). `captures verify --remote --hash` passes, so every object was downloaded and re-hashed.                                                                                                                                                                                                  | Revert the pull request. Nothing depends on it yet.     |
 | 2     | Add the shared manifest check to the scan, import queue and run start. Change the tests listed above: small fixtures, and a skip for the two that need a whole capture.                                               | Unit tests for the guard with temporary folders. Every unit test and the CI workflow pass with the 47 files moved aside. One bounded smoke of 1 to 5 records with the files in place.                                                                                                                                                                                              | Revert the pull request.                                |
-| 3     | Cut over: untrack the 47 files with `git rm --cached` and add the CI size check. Update `data/AGENTS.md`, which says to keep raw source files committed, and the scripts that write a large capture.                  | Before merging, in the cutover branch's worktree: `captures verify --remote --hash` passes again; then, with the 47 files moved aside and an empty cache, `captures fetch` restores them, `captures verify` passes and the full-capture tests pass. After merging, in the primary checkout: `captures fetch`, `captures verify`, refresh inventory, zero missing or changed files. | Revert the commit. Git restores the files from history. |
+| 3     | Cut over: untrack the 47 files with `git rm --cached` and add the two CI checks. Update `data/AGENTS.md`, which says to keep raw source files committed, and the scripts that write a large capture.                  | Before merging, in the cutover branch's worktree: `captures verify --remote --hash` passes again; then, with the 47 files moved aside and an empty cache, `captures fetch` restores them, `captures verify` passes and the full-capture tests pass. After merging, in the primary checkout: `captures fetch`, `captures verify`, refresh inventory, zero missing or changed files. | Revert the commit. Git restores the files from history. |
 | 4     | Follow-ups: optional `captures fetch` in `scripts/agent-env.sh setup`, compression, the GeoNames reference data.                                                                                                      | Per change.                                                                                                                                                                                                                                                                                                                                                                        | Per change.                                             |
 
 Cautions for phase 3:
