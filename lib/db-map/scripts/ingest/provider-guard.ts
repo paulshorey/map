@@ -108,11 +108,23 @@ export class ProviderRunawayError extends Error {
   }
 }
 
-/** True for a guard stop, however deeply it was wrapped. */
+/**
+ * True for a guard stop, however it was wrapped: as a `cause`, or as the `provider_error`
+ * that provider telemetry attaches when recording the refused call itself fails. That
+ * bookkeeping error then replaces the guard's, and must not hide the stop.
+ */
 export function isProviderRunaway(error: unknown, depth = 0): boolean {
   if (!error || typeof error !== "object" || depth > 5) return false;
-  if ((error as { code?: unknown }).code === PROVIDER_RUNAWAY_CODE) return true;
-  return isProviderRunaway((error as { cause?: unknown }).cause, depth + 1);
+  const { code, cause, provider_error } = error as {
+    code?: unknown;
+    cause?: unknown;
+    provider_error?: unknown;
+  };
+  if (code === PROVIDER_RUNAWAY_CODE) return true;
+  return (
+    isProviderRunaway(cause, depth + 1) ||
+    isProviderRunaway(provider_error, depth + 1)
+  );
 }
 
 type AttemptContext = NonNullable<ReturnType<typeof currentAttempt>>;

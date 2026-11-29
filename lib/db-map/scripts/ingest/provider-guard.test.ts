@@ -8,7 +8,9 @@ import {
   providerGuard,
   readProviderGuardLimits,
 } from "./provider-guard.js";
-import { withAttemptContext } from "./execution.js";
+import { errorDetails, withAttemptContext } from "./execution.js";
+import { EmbeddingBatcher } from "./embedding-batcher.js";
+import { ingestConfig } from "./config.js";
 import { isInterruption } from "./interruption.js";
 import { embedTexts } from "./providers/jina.js";
 import { geocode } from "./providers/locationiq.js";
@@ -49,6 +51,20 @@ const attempt = (record: string, attemptId = `attempt:${record}`) =>
     attemptId,
     execution: { abortController: new AbortController() },
     stage: "match",
+    claim: { source_record_id: record },
+  }) as never;
+/** The same, with the execution database that provider-call telemetry writes to. */
+const recordedAttempt = (record: string) =>
+  ({
+    runId: "run",
+    attemptId: `attempt:${record}`,
+    execution: {
+      id: "execution",
+      db: { query: async () => ({ rows: [] }) },
+      abortController: new AbortController(),
+      stopped: false,
+    },
+    stage: "embed",
     claim: { source_record_id: record },
   }) as never;
 const globalAttempt = {
@@ -158,6 +174,43 @@ test("a batch counts once for each record in it, not for the record whose contex
   });
 });
 
+test("the embedding batcher charges each record once, however long its flushes chain", async () => {
+  process.env.JINA_API_KEY = "fixture";
+  providerGuard.reset({ ...off, recordRequests: 3 });
+  let sent = 0;
+  globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
+    sent++;
+    const texts = JSON.parse(init.body).input as string[];
+    const embedding = Array.from({ length: ingestConfig.embeddings.dim }, () => 0.1);
+    return new Response(
+      JSON.stringify({ data: texts.map((_, index) => ({ index, embedding })) }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+  // Storing a vector is not under test: it fails here, one record at a time.
+  const db = {
+    query: async () => {
+      throw new Error("no database in this test");
+    },
+  } as unknown as Pool;
+  const batcher = new EmbeddingBatcher(db, 4, 60_000);
+  // Forty records queued at once: the fourth starts the first flush, and the other nine
+  // batches are flushed from that record's async context.
+  const outcomes = await Promise.allSettled(
+    Array.from({ length: 40 }, (_, i) =>
+      withAttemptContext(recordedAttempt(`record-${i}`), () =>
+        batcher.add(`poi-${i}`, `place ${i}`),
+      ),
+    ),
+  );
+  assert.equal(sent, 10, "every batch was sent");
+  for (const outcome of outcomes) {
+    assert.equal(outcome.status, "rejected");
+    assert.match(String((outcome as PromiseRejectedResult).reason), /no database in this test/);
+  }
+  assert.equal(providerGuard.snapshot().tripped, null);
+});
+
 test("limits come from the environment; 0 disables a rule; bad values are rejected", () => {
   assert.deepEqual(readProviderGuardLimits({}), {
     failureStreak: 500,
@@ -186,6 +239,21 @@ test("a guard stop is terminal: not retried, not quarantined, not an interruptio
   assert.equal(failureStopReason(new Error("stage failed", { cause: error })), "provider_runaway_guard");
   assert.equal(isProviderRunaway(new Error("unrelated")), false);
   assert.equal(failureStopReason(new Error("unrelated")), "stage_error");
+});
+
+test("a guard stop survives a failure to record the refused call", () => {
+  // Provider telemetry replaces the guard's error with the database error it hit while
+  // recording the call, keeping the guard only as `provider_error`.
+  const db = { host: "db.example", port: "5432" };
+  const lost = () => new Error("timeout exceeded when trying to connect");
+  const recordingFailed = Object.assign(lost(), {
+    provider_error: { name: "ProviderRunawayError", code: "provider_runaway_guard" },
+  });
+  assert.equal(isConnectivityError(errorDetails(lost()), db), true);
+  assert.equal(isProviderRunaway(recordingFailed), true);
+  assert.equal(failureStopReason(recordingFailed), "provider_runaway_guard");
+  // The queue resumes a run that only lost its connection; never one the guard stopped.
+  assert.equal(isConnectivityError(errorDetails(recordingFailed), db), false);
 });
 
 test("a normalization request the guard refused is unsent: no failed request row, job handed back", async () => {
@@ -286,6 +354,46 @@ test("a daily-quota stop is not a provider failure", async () => {
   }) as typeof fetch;
   for (let i = 0; i < 5; i++) await assert.rejects(geocode(`place ${i}`), ProviderQuotaExhausted);
   assert.equal(providerGuard.snapshot().failure_streak.locationiq ?? 0, 0);
+});
+
+test("a daily-quota refusal is not charged to the record either", async () => {
+  process.env.LOCATIONIQ_API_KEY = "fixture";
+  process.env.LOCATIONIQ_DAILY_LIMIT = "1";
+  providerGuard.reset({ ...off, recordRequests: 1 });
+  useProviderQuotaLedger({ query: async () => ({ rows: [] }) } as never);
+  globalThis.fetch = (async () => {
+    throw new Error("must not be sent");
+  }) as typeof fetch;
+  await withAttemptContext(recordedAttempt("out-of-quota"), async () => {
+    for (let i = 0; i < 3; i++) await assert.rejects(geocode(`place ${i}`), ProviderQuotaExhausted);
+  });
+  assert.equal(providerGuard.snapshot().tripped, null);
+});
+
+test("a geocoder request is not sent when the guard trips while its quota slot is reserved", async () => {
+  process.env.LOCATIONIQ_API_KEY = "fixture";
+  providerGuard.reset({ ...off, failureStreak: 1 });
+  const ledger: string[] = [];
+  useProviderQuotaLedger({
+    query: async (sql: string) => {
+      ledger.push(sql);
+      if (/^\s*INSERT/.test(sql)) {
+        // Meanwhile another provider fails to its limit and trips the process-wide guard.
+        providerGuard.admit("fireworks", [{ request: "failing" }]).failed();
+        assert.throws(() => providerGuard.admit("fireworks", [{ request: "next" }]), ProviderRunawayError);
+      }
+      return { rows: [{ day: "2026-01-01", requests: 1 }] };
+    },
+  } as never);
+  let sent = 0;
+  globalThis.fetch = (async () => {
+    sent++;
+    return new Response("[]", { status: 200 });
+  }) as typeof fetch;
+  await assert.rejects(geocode("anywhere"), ProviderRunawayError);
+  assert.equal(sent, 0, "the request was never sent");
+  assert.equal(ledger.length, 2);
+  assert.match(ledger[1]!, /requests = GREATEST\(requests - 1, 0\)/, "the reserved slot was given back");
 });
 
 test("stage commands reject mistyped and valueless flags instead of running with defaults", () => {

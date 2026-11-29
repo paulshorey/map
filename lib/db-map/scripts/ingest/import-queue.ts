@@ -41,6 +41,7 @@ import { queueItem } from "../../lib/ingestion/queue.js";
 import { PIPELINE_VERSIONS, compatibleCheckpointVersions } from "./pipeline-versions.js";
 import { assertValidCategory } from "./taxonomy.js";
 import { isInterruptionStopReason } from "./interruption.js";
+import { PROVIDER_RUNAWAY_CODE } from "./provider-guard.js";
 import {
   IMPORT_QUEUE_ENV,
   IMPORT_QUEUE_LOCK,
@@ -302,6 +303,9 @@ export function isConnectivityError(
 ): boolean {
   if (!error) return false;
   const text = typeof error === "string" ? error : JSON.stringify(error);
+  // A runaway-guard stop always needs a person. When recording the refused call also failed
+  // on the connection, the saved error is the database's and names the guard only by code.
+  if (text.includes(PROVIDER_RUNAWAY_CODE)) return false;
   const network =
     /\b(ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH|ENETDOWN|EHOSTUNREACH|EADDRNOTAVAIL|ECONNRESET|ECONNREFUSED|EPIPE)\b|database_pool_checkout_timeout|timeout exceeded when trying to connect|Connection terminated/i.test(
       text,

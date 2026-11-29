@@ -113,8 +113,16 @@ export async function geocode(
       });
     nextStart = Date.now() + 1000;
     started = Date.now();
-    ticket = providerGuard.admit(PROVIDER, [{ request: { query, countryCode } }]);
     const release = await reserveProviderRequest(PROVIDER);
+    // Admission is the last step before the request. The reservation above waits on the
+    // database, and the guard may have stopped the process meanwhile; a daily-quota refusal
+    // must not count as a request either. A refused request gives its reserved slot back.
+    try {
+      ticket = providerGuard.admit(PROVIDER, [{ request: { query, countryCode } }]);
+    } catch (stop) {
+      await release().catch(() => undefined);
+      throw stop;
+    }
     let res: Response;
     try {
       const params = new URLSearchParams({
