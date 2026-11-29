@@ -640,6 +640,7 @@ function isLocalDatabase(): boolean {
     const url = new URL(process.env.DB_MAP_URL ?? "");
     // The driver takes the host from a `host` parameter, or from PGHOST when the URL has none.
     return (
+      ["postgres:", "postgresql:"].includes(url.protocol) &&
       ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
       !url.searchParams.has("host")
     );

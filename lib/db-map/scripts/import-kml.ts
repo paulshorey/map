@@ -57,6 +57,9 @@ function parseArgs() {
     } else if (arg.startsWith("--")) {
       console.error(`Unknown or incomplete option: ${arg}`);
       process.exit(1);
+    } else if (filePath) {
+      console.error(`Only one input file is imported at a time. Got: ${filePath} and ${arg}`);
+      process.exit(1);
     } else {
       filePath = arg;
     }
@@ -204,7 +207,8 @@ function collectPlacemarks(obj: unknown, results: KmlPlacemark[]): void {
 
   const record = obj as Record<string, unknown>;
 
-  if ("Point" in record && "name" in record) {
+  // Every point counts, named or not: one that cannot become a POI is reported as skipped.
+  if ("Point" in record) {
     results.push(record as unknown as KmlPlacemark);
     return;
   }
@@ -242,7 +246,8 @@ async function main() {
     processEntities: true,
   });
 
-  const parsed = parser.parse(xml);
+  // A replacement must not be built from a truncated or malformed file: validate it first.
+  const parsed = parser.parse(xml, replaceManual);
   const defaultCategory = category || getFolderName(parsed);
 
   const placemarks: KmlPlacemark[] = [];

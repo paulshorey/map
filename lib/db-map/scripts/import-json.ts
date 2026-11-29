@@ -88,6 +88,9 @@ function parseArgs() {
     } else if (arg.startsWith("--")) {
       console.error(`Unknown or incomplete option: ${arg}`);
       process.exit(1);
+    } else if (filePath) {
+      console.error(`Only one input file is imported at a time. Got: ${filePath} and ${arg}`);
+      process.exit(1);
     } else {
       filePath = arg;
     }
