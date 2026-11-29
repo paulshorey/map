@@ -11,7 +11,7 @@ Prefer the portable bootstrap:
 ```bash
 bash scripts/agent-env.sh setup
 bash scripts/agent-env.sh check
-bash scripts/agent-env.sh start    # map on :5000
+bash scripts/agent-env.sh start    # map on :4200
 ```
 
 Do not create repository `.env` files. Inject `DB_MAP_URL` in the shell or let
@@ -44,7 +44,7 @@ pnpm install --frozen-lockfile
 pnpm db:migrate
 pnpm --filter @lib/db-map ingest:taxonomy:seed
 pnpm --filter ./apps/map build
-pnpm dev                    # http://127.0.0.1:5000
+pnpm dev                    # http://127.0.0.1:4200
 ```
 
 Schema snapshots:
