@@ -4,7 +4,10 @@
  */
 import { ingestConfig } from "../config.js";
 import { currentAttempt } from "../execution.js";
-import { providerGuard } from "../provider-guard.js";
+import {
+  providerGuard,
+  type ProviderRequestTicket,
+} from "../provider-guard.js";
 import { LlmError, retryAfterMs } from "./llm.js";
 import { beginProviderCall, endProviderCall } from "../provider-telemetry.js";
 
@@ -41,8 +44,16 @@ export async function embedTexts(
   const started = Date.now();
   let res: Response;
   let responseHeaders: Headers | undefined, responseStatus: number | undefined;
+  let ticket: ProviderRequestTicket | undefined;
   try {
-    const ticket = providerGuard.admit("jina", { model, dim, texts });
+    // Each text is one record's work; a batch may be flushed from another record's context.
+    ticket = providerGuard.admit(
+      "jina",
+      texts.map((text, i) => ({
+        request: { model, dim, text },
+        ...(contexts ? { context: contexts[i] ?? null } : {}),
+      })),
+    );
     try {
       res = await fetch(BASE_URL, {
         method: "POST",
@@ -144,6 +155,8 @@ export async function embedTexts(
     });
     return ordered;
   } catch (error) {
+    // Sent and unusable; an aborted execution says nothing about the provider.
+    if (!currentAttempt()?.execution.abortController.signal.aborted) ticket?.failed();
     await endProviderCall(call, {
       latencyMs: Date.now() - started,
       status: responseStatus,

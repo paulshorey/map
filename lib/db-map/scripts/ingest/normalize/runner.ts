@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { ingestConfig } from "../config.js";
 import { canonicalLane } from "../concurrency.js";
+import { isProviderRunaway } from "../provider-guard.js";
 import { CANONICAL_WRITER_LOCK } from "../../../lib/ingestion/locks.js";
 import { rebuildCanonicalPoi } from "../merge.js";
 import {
@@ -340,7 +341,8 @@ export async function discardUnsentRequest(
   requestId: string,
   error: unknown,
 ): Promise<boolean> {
-  if (interruption(error) !== "stopped") return false;
+  // The runaway guard also refuses a request before it is sent.
+  if (interruption(error) !== "stopped" && !isProviderRunaway(error)) return false;
   await db.query(
     `DELETE FROM research_normalization_requests WHERE id = $1 AND status = 'started'`,
     [requestId],
@@ -360,7 +362,9 @@ export async function releaseInterruptedNormalization(
   abort: AbortSignal | undefined = currentAttempt()?.execution.abortController
     .signal,
 ): Promise<boolean> {
-  if (!isInterruption(error, abort)) return false;
+  // A guard stop refused this record's request: the record did not fail either, though the
+  // process stops for it (the caller rethrows, and nothing treats it as an interruption).
+  if (!isInterruption(error, abort) && !isProviderRunaway(error)) return false;
   await db
     .query(
       `UPDATE research_pipeline_jobs SET status='pending', attempts=GREATEST(attempts-1,0),

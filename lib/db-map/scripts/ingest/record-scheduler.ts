@@ -206,11 +206,7 @@ export async function runRecordScheduler(options: {
                 if (!quarantine) {
                   fatal ??= error;
                   ex.stopped = true;
-                  // A guard stop keeps its own name so status shows why the run needs a person.
-                  ex.stopReason =
-                    detail.code === "provider_runaway_guard"
-                      ? "provider_runaway_guard"
-                      : "global_stage_failure";
+                  ex.stopReason = "global_stage_failure";
                 } else {
                   const failures =
                     (consecutiveRecordFailures.get(stage) ?? 0) + 1;

@@ -46,6 +46,7 @@ import { scoreCandidate, type CandidateScore } from "./match/score.js";
 import { websiteIdentity } from "./match/denylist.js";
 import { assertNoOutdatedSources, assertRecordsCurrent } from "./staleness.js";
 import { LlmError } from "./providers/llm.js";
+import { isProviderRunaway } from "./provider-guard.js";
 
 const ADVISORY_LOCK_ID = 0x5018a;
 const MATCHER_VERSION = PIPELINE_VERSIONS.matcher;
@@ -968,7 +969,8 @@ async function llmDecisionForCandidate(
       llmReason: llm.reason,
     };
   } catch (err) {
-    if (currentAttempt() || strict) throw err;
+    // A guard stop ends the process; it must never become a "new place" decision.
+    if (currentAttempt() || strict || isProviderRunaway(err)) throw err;
     // Conservative fallback (M0.4): an LLM/API failure must never auto-merge.
     const message =
       err instanceof LlmError ? err.message : (err as Error).message;

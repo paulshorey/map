@@ -18,6 +18,7 @@ import { Execution, lockSource, type AttemptResult } from "./execution.js";
 import { runGeocode } from "./geocode.js";
 import { runEmbed } from "./embed.js";
 import { runMatch } from "./match.js";
+import { isProviderRunaway, PROVIDER_RUNAWAY_CODE } from "./provider-guard.js";
 import { ingestConfig } from "./config.js";
 import { verifyLineage } from "./verify.js";
 import { readFile } from "node:fs/promises";
@@ -1082,6 +1083,18 @@ export function resolveResumeOptions(
   return opts;
 }
 
+/**
+ * The stop reason a failed run is saved with. Deliberate stops keep their own name so status
+ * and the queue can tell them apart; everything else is a stage error.
+ */
+export function failureStopReason(error: unknown): string {
+  if (isProviderRunaway(error)) return PROVIDER_RUNAWAY_CODE;
+  const code = (error as { code?: string })?.code;
+  return code === "provider_recovery_exhausted" || code === "systemic_unlocated"
+    ? code
+    : "stage_error";
+}
+
 export async function runOrchestration(
   db: Pool,
   supplied: OrchestratorOptions,
@@ -1725,12 +1738,7 @@ export async function runOrchestration(
       return;
     }
     finalStatus = "failed";
-    const code = (error as { code?: string })?.code;
-    // Deliberate stops keep their own name so status and the queue can tell them apart.
-    reason =
-      code === "provider_recovery_exhausted" || code === "systemic_unlocated"
-        ? code
-        : "stage_error";
+    reason = failureStopReason(error);
     await ex.finish("failed", reason, error);
     throw error;
   } finally {

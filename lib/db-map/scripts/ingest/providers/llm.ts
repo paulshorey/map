@@ -277,7 +277,7 @@ async function completeChatUncontrolled(
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     // Outside the try: a guard stop is not a network error and is never retried.
-    const ticket = providerGuard.admit("fireworks", request);
+    const ticket = providerGuard.admit("fireworks", [{ request }]);
     const controller = new AbortController();
     const timeout = setTimeout(
       () => controller.abort(),
@@ -410,6 +410,8 @@ async function completeChatUncontrolled(
               true,
             );
       lastError = normalized;
+      // Sent and unusable (an abort returned above and is not counted).
+      ticket.failed();
       if (!normalized.retryable || attempt === retries) throw normalized;
       // A long provider cooldown needs managed recovery; never retry earlier than requested.
       if (

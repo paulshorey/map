@@ -7,7 +7,10 @@ import { textValue, type ReverseLocation } from "../location.js";
 import { ingestConfig } from "../config.js";
 import { LlmError, retryAfterMs } from "./llm.js";
 import { currentAttempt } from "../execution.js";
-import { providerGuard } from "../provider-guard.js";
+import {
+  providerGuard,
+  type ProviderRequestTicket,
+} from "../provider-guard.js";
 import {
   deriveForwardPrecision,
   type PrecisionEvidence,
@@ -20,6 +23,7 @@ import {
 } from "../provider-telemetry.js";
 import {
   markProviderRateLimitedDay,
+  ProviderQuotaExhausted,
   reserveProviderRequest,
 } from "./quota.js";
 let nextStart = 0;
@@ -97,6 +101,7 @@ export async function geocode(
   let headers: Headers | undefined,
     status: number | undefined,
     started = Date.now();
+  let ticket: ProviderRequestTicket | undefined;
   try {
     await new Promise((r) =>
       setTimeout(r, Math.max(0, nextStart - Date.now())),
@@ -108,7 +113,7 @@ export async function geocode(
       });
     nextStart = Date.now() + 1000;
     started = Date.now();
-    const ticket = providerGuard.admit(PROVIDER, { query, countryCode });
+    ticket = providerGuard.admit(PROVIDER, [{ request: { query, countryCode } }]);
     const release = await reserveProviderRequest(PROVIDER);
     let res: Response;
     try {
@@ -198,6 +203,14 @@ export async function geocode(
     });
     return hit;
   } catch (error) {
+    // A 400 is a definitive answer about this query. A daily-quota stop and an aborted
+    // execution say nothing about the provider. Anything else was sent and unusable.
+    if (status === 400) ticket?.answered();
+    else if (
+      !(error instanceof ProviderQuotaExhausted) &&
+      !currentAttempt()?.execution.abortController.signal.aborted
+    )
+      ticket?.failed();
     await endProviderCall(call, {
       queueMs: started - queued,
       latencyMs: Date.now() - started,

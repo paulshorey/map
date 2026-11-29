@@ -11,7 +11,6 @@ import {
   isUnsupportedResponseFormat,
   LlmError,
 } from "./llm.js";
-import { providerGuard } from "../provider-guard.js";
 
 const originalFetch = globalThis.fetch;
 const originalConfig = { ...ingestConfig.llm };
@@ -19,8 +18,6 @@ const originalKey = process.env.FIREWORKS_API_KEY;
 let calls = 0;
 
 beforeEach(() => {
-  // Fixtures repeat identical requests; each test starts with fresh runaway-guard counters.
-  providerGuard.reset();
   // Existing pricing fixtures explicitly exercise Standard; production defaults to Priority.
   Object.assign(
     ingestConfig.llm,

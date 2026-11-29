@@ -14,7 +14,7 @@ import {
 import { PIPELINE_VERSIONS } from "./pipeline-versions.js";
 import { CANONICAL_WRITER_LOCK } from "../../lib/ingestion/locks.js";
 import { currentAttempt } from "./execution.js";
-import { ProviderRunawayError } from "./provider-guard.js";
+import { isProviderRunaway } from "./provider-guard.js";
 import type { PoolClient } from "pg";
 import { chat, type ChatOptions } from "./providers/llm.js";
 import { memoizedLlm } from "./llm-memo.js";
@@ -403,7 +403,7 @@ async function chooseDescription(
     }
   } catch (err) {
     // A guard stop means "stop the process", never "use the fallback and keep going".
-    if (currentAttempt() || strict || err instanceof ProviderRunawayError) throw err;
+    if (currentAttempt() || strict || isProviderRunaway(err)) throw err;
     console.warn(
       `Description fusion failed; using verbatim fallback: ${(err as Error).message}`,
     );
