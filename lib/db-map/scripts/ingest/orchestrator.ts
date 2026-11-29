@@ -1778,6 +1778,9 @@ export async function runOrchestration(
           // No --unlimited: it would clear operator limits saved on a capped run.
           `Resume after the reset: pnpm --silent --filter @lib/db-map ingest:supervise start -- --resume ${ctx.runId}`,
       );
-    if (finalStatus !== "succeeded") process.exitCode = 2;
+    // Failure exits 1, also when it was only discovered while finishing; every other
+    // unfinished outcome exits 2.
+    if (finalStatus !== "succeeded")
+      process.exitCode = finalStatus === "failed" ? 1 : 2;
   }
 }

@@ -310,7 +310,8 @@ export class Execution {
             return;
           }
           execution.journal("heartbeat_failed", errorDetails(error));
-          execution.heartbeatError = error;
+          // The first loss is the cause; later beats still queued must not replace it.
+          execution.heartbeatError ??= error;
           execution.abortController.abort(error);
           execution.stopped = true;
           execution.stopReason = "heartbeat_failed";
@@ -592,7 +593,7 @@ export class Execution {
   /**
    * Stores the terminal status once and returns what was stored, which differs from what
    * was asked when the heartbeat had failed. A later call changes nothing and returns the
-   * same outcome.
+   * same outcome, or undefined when the first call could not store it.
    */
   async finish(status: string, reason: string, error?: unknown) {
     if (this.closed) return this.outcome;
@@ -613,7 +614,6 @@ export class Execution {
       reason = "heartbeat_failed";
       error = this.heartbeatError;
     }
-    this.outcome = { status, reason };
     this.journal("execution_finished", {
       status,
       reason,
@@ -644,6 +644,8 @@ export class Execution {
         ],
       );
       await this.lock.query("COMMIT");
+      // Only a committed outcome is reported as stored.
+      this.outcome = { status, reason };
     } catch (failure) {
       await this.lock.query("ROLLBACK").catch(() => undefined);
       throw failure;
