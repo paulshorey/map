@@ -170,6 +170,7 @@ recovery steps. Agents should follow the repository's
 | `pnpm db:migrate:baseline` | Mark baseline migration applied (legacy DBs)       |
 | `pnpm db:verify`           | Migrate, regenerate types/contracts, assert schema |
 | `pnpm db:seed`             | Seed sample POI data                               |
+| `pnpm test`                | Run every unit test (no database or provider)      |
 
 ## POI Ingestion
 
