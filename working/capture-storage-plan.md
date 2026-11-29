@@ -222,19 +222,24 @@ A root script, `scripts/captures.mjs`, run as `pnpm captures <command>`. It has 
 database dependency. It uses `@aws-sdk/client-s3`, added as a root development
 dependency, with region `auto`.
 
-| Command                                         | What it does                                                                                                                                 |
-| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm captures status`                          | Lists each manifest file as present, absent or changed, and each extra file as defined above. Reads nothing remote.                          |
-| `pnpm captures fetch [path...]`                 | Downloads absent files into the local cache, verifies the hash, then places them at their paths. Leaves a changed file alone and reports it. |
-| `pnpm captures fetch --replace [path]`          | For a changed file: moves the existing file into the cache under its own hash, then places the manifest version.                             |
-| `pnpm captures fetch --version <sha256> <path>` | Places an earlier version of a capture from the bucket, for resuming a run that recorded that hash.                                          |
-| `pnpm captures verify`                          | Hashes every manifest file on disk. Exits non-zero on any absent, changed or extra file.                                                     |
-| `pnpm captures add <path>`                      | Hashes a new or refreshed capture, uploads it, reads it back and compares the hash, then updates the manifest and the ignore block.          |
-| `pnpm captures remove <path>`                   | Drops the path from the manifest and the ignore block. Leaves the file on disk and the object in the bucket.                                 |
-| `pnpm captures verify --remote`                 | Confirms every manifest object exists in the bucket with the right size. With `--hash`, downloads each object and compares its SHA-256.      |
+| Command                                         | What it does                                                                                                                                                           |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm captures status`                          | Lists each manifest file as present, absent or changed, and each extra file as defined above. Reads nothing remote.                                                    |
+| `pnpm captures fetch [path...]`                 | Downloads absent files into the local cache, verifies the hash, then places them at their paths. Leaves a changed file alone and reports it.                           |
+| `pnpm captures fetch --replace [path]`          | For a changed file: moves the existing file into the cache under its own hash, then places the manifest version.                                                       |
+| `pnpm captures fetch --version <sha256> <path>` | Places an earlier version of a capture from the bucket, for resuming a run that recorded that hash. Moves the existing file into the cache first, as `--replace` does. |
+| `pnpm captures verify`                          | Hashes every manifest file on disk. Exits non-zero on any absent, changed or extra file.                                                                               |
+| `pnpm captures add <path>`                      | Hashes a new or refreshed capture, uploads it, reads it back and compares the hash, then updates the manifest and the ignore block.                                    |
+| `pnpm captures remove <path>`                   | Drops the path from the manifest and the ignore block. Leaves the file on disk and the object in the bucket.                                                           |
+| `pnpm captures verify --remote`                 | Confirms every manifest object exists in the bucket with the right size. With `--hash`, downloads each object and compares its SHA-256.                                |
 
 Details an implementer needs:
 
+- **Snapshot first.** `add` copies the file into the cache, then hashes and uploads
+  that copy and nothing else. The key, the `Content-MD5` and the uploaded bytes
+  therefore all come from the same bytes even if the file in the worktree changes
+  meanwhile. This matters because a wrong object under a locked key cannot be
+  replaced.
 - **Upload.** One `PutObject` per file with `Content-MD5` and `If-None-Match: *`.
   R2 lists both as supported on `PutObject`
   ([S3 compatibility](https://developers.cloudflare.com/r2/api/s3/api/)), so R2
@@ -249,8 +254,8 @@ Details an implementer needs:
   Its [release notes](https://developers.cloudflare.com/r2/platform/release-notes/)
   for 2023-06-16 say `PutObject` supports SHA-256 checksums, while the compatibility
   table does not list a checksum header for `PutObject` and marks SHA-256 as
-  supported only for multipart composites. Phase 0 tries `ChecksumSHA256` on one
-  upload. If R2 accepts it and rejects a wrong value, `add` sends it as well.
+  supported only for multipart composites. Phase 0 tries a wrong `ChecksumSHA256` on
+  one upload. Only if R2 rejects it does `add` send the header as well.
 - **Placing a file.** `fetch` downloads to a temporary name in the cache, verifies
   the hash, then renames. It places the file in the worktree under a temporary name
   and renames it, so a scan never reads a half-written capture.
@@ -265,9 +270,9 @@ Details an implementer needs:
   1 MiB needs `captures add <path>` and then `git rm --cached <path>`; `add` prints
   that command when the path is tracked, and CI fails if it is skipped because
   Git still tracks a manifest path. A capture that shrinks below 1 MiB stays in the manifest.
-- **A capture a run is reading.** `add` and `fetch --replace` change the bytes at a
-  path. A run hashes the file when it starts and opens it again to extract, so a
-  swap in between would let it record one version and read another. Treat both
+- **A capture a run is reading.** `add`, `fetch --replace` and `fetch --version`
+  change the bytes at a path. A run hashes the file when it starts and opens it again to extract, so a
+  swap in between would let it record one version and read another. Treat these
   commands as a change to an in-use source: run them only when no import of that
   file is running, as the process-control procedure already requires.
 
@@ -332,10 +337,15 @@ create the run's file version, instead of hashing the path a second time.
 A resume is checked against the hash its run recorded, not against the manifest.
 Today a run cannot resume once its capture has been refreshed, because the old
 bytes are gone from the working tree. With the bucket they are not:
-`captures fetch --version <sha256> <path>` places the recorded version, the run
-resumes with its checkpoints, and `captures fetch --replace <path>` puts the
-current version back. While the old version is in place the path shows as changed
-and scans stop, which is the intended signal.
+
+1. `captures fetch --version <sha256> <path>` places the recorded version.
+2. `ingest:run --resume <run id> --unlimited` resumes the run with its checkpoints.
+   Resume it directly: the import queue also requires the manifest's hash and
+   would stop on the older version.
+3. `captures fetch --replace <path>` puts the current version back.
+
+While the old version is in place the path shows as changed and scans stop, which
+is the intended signal.
 
 The bucket keeps every version that was ever added, and a run of a manifest
 capture starts only when the file's hash is the manifest's. So a run of one of
@@ -435,7 +445,7 @@ phases 2 and 3 follow the
 
 | Phase | Change                                                                                                                                                                                                                | Check                                                                                                                                                                                                                                                                                                                                                                              | Rollback                                                |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| 0     | Owner answers decisions 1 to 4. Create the bucket, the lock rule on `sha256/` and an "Object Read & Write" token scoped to that bucket.                                                                               | With the token: one test object uploads and downloads; an upload with a wrong `Content-MD5` is rejected; `ChecksumSHA256` is tried and the result recorded; a second upload to the same key and a delete are both rejected.                                                                                                                                                        | Lift the lock rule and delete the bucket.               |
+| 0     | Owner answers decisions 1 to 4. Create the bucket, the lock rule on `sha256/` and an "Object Read & Write" token scoped to that bucket.                                                                               | With the token: one test object uploads and downloads; an upload with a wrong `Content-MD5` is rejected; a second upload to the same key is rejected both with and without `If-None-Match`, and so is a delete; an upload with a wrong `ChecksumSHA256` is tried, and the header is used only if R2 rejects it.                                                                    | Lift the lock rule and delete the bucket.               |
 | 1     | Add the script and the manifest. Upload every tracked file under `data/poi/` of 1,048,576 bytes or more: 47 files, 749,503,187 bytes at `51b6e81`. They stay tracked in Git; the script does not touch the Git index. | Each manifest hash equals the hash of the tracked blob (`git cat-file blob HEAD:<path>`). `captures verify --remote --hash` passes, so every object was downloaded and re-hashed.                                                                                                                                                                                                  | Revert the pull request. Nothing depends on it yet.     |
 | 2     | Add the shared manifest check to the scan, import queue and run start. Change the tests listed above: small fixtures, and a skip for the two that need a whole capture.                                               | Unit tests for the guard with temporary folders. Every unit test and the CI workflow pass with the 47 files moved aside. One bounded smoke of 1 to 5 records with the files in place.                                                                                                                                                                                              | Revert the pull request.                                |
 | 3     | Cut over: untrack the 47 files with `git rm --cached` and add the two CI checks. Update `data/AGENTS.md`, which says to keep raw source files committed, and the scripts that write a large capture.                  | Before merging, in the cutover branch's worktree: `captures verify --remote --hash` passes again; then, with the 47 files moved aside and an empty cache, `captures fetch` restores them, `captures verify` passes and the full-capture tests pass. After merging, in the primary checkout: `captures fetch`, `captures verify`, refresh inventory, zero missing or changed files. | Revert the commit. Git restores the files from history. |
