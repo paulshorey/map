@@ -415,9 +415,9 @@ The shared LLM client defaults to Fireworks serverless
 `accounts/fireworks/models/glm-5p3-flash` at
 `https://api.fireworks.ai/inference/v1`, using shell-injected `FIREWORKS_API_KEY`.
 This covers normalization, prose dates, match adjudication, and description fusion.
-There is no separate thinking model ID. Remove stale DeepInfra `LLM_PROVIDER`,
-`LLM_MODEL`, and `LLM_BASE_URL` overrides when switching; the client rejects an
-inconsistent provider/endpoint before accessing a key or sending a request.
+There is no separate thinking model ID. `LLM_PROVIDER` and `LLM_BASE_URL` accept
+only the Fireworks values, and `LLM_MODEL` must be a Fireworks resource ID; the client
+rejects anything else before accessing a key or sending a request.
 See [.env.example](../.env.example) for the non-secret configuration catalog.
 
 `LLM_THINKING_BUDGET_TOKENS` defaults to 256 for GLM and must be a positive integer.
