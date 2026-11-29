@@ -242,10 +242,12 @@ Details an implementer needs:
 - **Snapshot first.** `add` copies the file into the cache, then hashes and uploads
   that copy and nothing else. The key, the `Content-MD5` and the uploaded bytes
   therefore all come from the same bytes even if the file in the worktree changes
-  afterwards. It reads the file's size and modified time before and after the copy
-  and stops if either changed, as the inventory scan does, so a capture that is
-  still being written is not uploaded half-finished. This matters because a wrong
-  object under a locked key cannot be replaced.
+  afterwards. It compares the file's size, modified time and change time before
+  and after the copy and stops if any differ, as the inventory scan does. That
+  catches a change during the copy. It cannot tell that a writer has finished, so
+  `add` is run only on a finished capture. In phase 1 the copy must also equal the
+  tracked Git blob before it is uploaded. This matters because a wrong object
+  under a locked key cannot be replaced.
 - **Upload.** One `PutObject` per file with `Content-MD5` and `If-None-Match: *`.
   R2 lists both as supported on `PutObject`
   ([S3 compatibility](https://developers.cloudflare.com/r2/api/s3/api/)), so R2
@@ -371,10 +373,11 @@ The bucket keeps every version that was ever added, and a run of a manifest capt
 starts only when the file's hash is the manifest's. So a run of one of those
 captures, made after the migration, can be repeated from the same bytes. That does
 not extend to the smaller captures: a run reads whatever is on disk, and Git keeps
-only what was committed, as today. Versions that were replaced before the migration
-exist only in Git history, which this plan leaves intact: a run that recorded one
-of those is resumed by restoring the file from history, as it would be today, and
-`fetch --version` cannot supply it. The scan's `git_commit` is recorded when Git is
+only what was committed, as today. Versions that were replaced before the
+migration are not in the bucket, so `fetch --version` cannot supply them. A run
+that recorded one can resume only if those exact bytes were committed, by restoring
+the file from Git history, which this plan leaves intact. That is the same
+condition as today. The scan's `git_commit` is recorded when Git is
 available and is not needed for this.
 
 ### Tests and CI
