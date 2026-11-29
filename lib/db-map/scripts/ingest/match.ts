@@ -1,6 +1,10 @@
 import { ensureLocationAssessment } from "../../sql/location-assessments.js";
 import { PIPELINE_VERSIONS } from "./pipeline-versions.js";
-import { CANONICAL_WRITER_LOCK } from "../../lib/ingestion/locks.js";
+import {
+  CANONICAL_WRITER_LOCK,
+  releaseMatchGuard,
+  tryMatchGuard,
+} from "../../lib/ingestion/locks.js";
 import { canonicalLane } from "./concurrency.js";
 import { currentAttempt } from "./execution.js";
 import { finishTask } from "../../sql/ingestion-tasks.js";
@@ -47,7 +51,6 @@ import { websiteIdentity } from "./match/denylist.js";
 import { assertNoOutdatedSources, assertRecordsCurrent } from "./staleness.js";
 import { LlmError } from "./providers/llm.js";
 
-const ADVISORY_LOCK_ID = 0x5018a;
 const MATCHER_VERSION = PIPELINE_VERSIONS.matcher;
 const DEFAULT_RADIUS_M = 300;
 const RADIUS_BY_SLUG: Record<string, number> = {
@@ -1467,14 +1470,6 @@ async function applyDecision(
   return canonicalId;
 }
 
-async function tryLock(client: PoolClient): Promise<boolean> {
-  const { rows } = await client.query<{ locked: boolean }>(
-    `SELECT pg_try_advisory_lock($1) AS locked`,
-    [ADVISORY_LOCK_ID],
-  );
-  return rows[0]?.locked === true;
-}
-
 function installShutdownHandler(signal: ShutdownSignal): () => void {
   const onSigint = () => {
     signal.count++;
@@ -1515,7 +1510,7 @@ async function runMatchInternal(
   };
 
   try {
-    if (!(await tryLock(client))) {
+    if (!(await tryMatchGuard(client))) {
       throw new Error("Another ingest:match process is already running.");
     }
 
@@ -1676,7 +1671,7 @@ async function runMatchInternal(
     }
   } finally {
     try {
-      await client.query(`SELECT pg_advisory_unlock($1)`, [ADVISORY_LOCK_ID]);
+      await releaseMatchGuard(client);
     } catch {
       // Connection may already be closing; nothing useful to do.
     }

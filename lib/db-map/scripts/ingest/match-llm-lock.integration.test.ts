@@ -15,6 +15,11 @@ import {
   LOCATION_VERSION,
 } from "./location.js";
 import { recordLocations, writeRecordLocations } from "./record-locations.js";
+import {
+  CANONICAL_WRITER_LOCK,
+  releaseMatchGuard,
+  tryMatchGuard,
+} from "../../lib/ingestion/locks.js";
 
 const connection = process.env.MAP_LOCATION_ASSESSMENT_TEST_URL;
 test(
@@ -266,6 +271,54 @@ test(
       else process.env.FIREWORKS_API_KEY = originalKey;
       await client.query("ROLLBACK").catch(() => undefined);
       await client.end();
+    }
+  },
+);
+
+test(
+  "only a second matcher trips the match guard; canonical writers and the matcher wait for each other per transaction",
+  { skip: !connection },
+  async () => {
+    const url = new URL(connection!);
+    assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+    assert.equal(url.pathname, "/map_location_assessment_test");
+    const matcher = new pg.Client({ connectionString: connection });
+    const other = new pg.Client({ connectionString: connection });
+    await matcher.connect();
+    await other.connect();
+    const writerLock = (client: pg.Client) =>
+      client.query("SELECT pg_advisory_xact_lock($1::bigint)", [CANONICAL_WRITER_LOCK]);
+    try {
+      // Another process is mid-way through a canonical transaction (a review-flag refresh, say).
+      await other.query("BEGIN");
+      await writerLock(other);
+      assert.equal(await tryMatchGuard(matcher), true, "a canonical writer is not a second matcher");
+      assert.equal(await tryMatchGuard(other), false, "a second matcher still fails fast");
+
+      // The matcher's own transaction waits for that writer instead of failing.
+      await matcher.query("BEGIN");
+      let acquired = false;
+      const waiting = writerLock(matcher).then(() => {
+        acquired = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.equal(acquired, false, "the matcher waits while the other transaction is open");
+      await other.query("COMMIT");
+      await waiting;
+      await matcher.query("COMMIT");
+
+      // Between the matcher's transactions, other writers are not held up by its guard.
+      await other.query("BEGIN");
+      await other.query("SET LOCAL lock_timeout = '2s'");
+      await writerLock(other);
+      await other.query("COMMIT");
+
+      await releaseMatchGuard(matcher);
+      assert.equal(await tryMatchGuard(other), true, "the guard is free once the matcher releases it");
+      await releaseMatchGuard(other);
+    } finally {
+      await matcher.end();
+      await other.end();
     }
   },
 );

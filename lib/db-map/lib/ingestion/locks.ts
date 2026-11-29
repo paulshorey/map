@@ -1,7 +1,46 @@
-/** Database-wide lock allocation. Two-int keys never overlap bigint keys. */
+/**
+ * Database-wide advisory lock allocation. Two-int keys never overlap bigint keys, and every
+ * key must be distinct: a session lock and a transaction lock on the same key block each other.
+ *
+ * Bigint keys:
+ * - `CANONICAL_WRITER_LOCK`: per transaction, by everything that writes canonical POIs.
+ * - `hashtextextended(source slug, 91831)`: one managed worker per source (execution.ts).
+ *
+ * Two-int keys in `INGEST_LOCK_NAMESPACE`: 1 worker admission (shared for a worker's
+ * lifetime, exclusive for drain verification and cleanup), 2 the mutex for admission and
+ * maintenance changes (both in sql/ingestion-control.ts), then the numbered constants below.
+ */
 export const INGEST_LOCK_NAMESPACE = 91832;
 export const INVENTORY_SCAN_LOCK = 3;
+/** Taken inside a transaction and waited for; held only until that transaction ends. */
 export const CANONICAL_WRITER_LOCK = 0x5018a;
+/**
+ * Held for a whole `runMatch` call so two matchers never interleave; a second matcher fails
+ * fast. It is deliberately not the canonical writer lock: another process that is merely
+ * inside a canonical transaction (a rebuild, a review-flag refresh, an activation) makes the
+ * matcher's own transactions wait their turn, and is not mistaken for a second matcher.
+ */
+export const MATCH_GUARD_LOCK = 8;
+
+type LockClient = {
+  query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
+};
+
+/** Session lock; false when another matcher (any process, any host) already holds it. */
+export async function tryMatchGuard(client: LockClient): Promise<boolean> {
+  const { rows } = await client.query("SELECT pg_try_advisory_lock($1, $2) AS locked", [
+    INGEST_LOCK_NAMESPACE,
+    MATCH_GUARD_LOCK,
+  ]);
+  return rows[0]?.locked === true;
+}
+
+export async function releaseMatchGuard(client: LockClient): Promise<void> {
+  await client.query("SELECT pg_advisory_unlock($1, $2)", [
+    INGEST_LOCK_NAMESPACE,
+    MATCH_GUARD_LOCK,
+  ]);
+}
 /** Held for its lifetime by the one import-queue worker (ingest:import-queue), on any host. */
 export const IMPORT_QUEUE_LOCK = 4;
 /** Set by the queue on the imports it launches; other full imports wait for the queue. */
