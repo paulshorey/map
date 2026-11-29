@@ -179,11 +179,13 @@ test("a stop someone asked for is a pause; a failed run and health stops are not
     assert.equal(terminalOutcome(2, reason, "paused"), "needs_attention", reason);
   // A worker that paused by itself (ingest:pause, maintenance) reports its stored status.
   assert.equal(terminalOutcome(2, undefined, "paused"), "paused");
-  // A signalled supervisor reports a pause only for a run stored as paused: a worker that
+  // A requested stop is reported as a pause only for a run stored as paused: a worker that
   // had to be killed leaves it running, and an unreadable run proves nothing.
-  assert.equal(terminalOutcome(null, "supervisor_signal", "running"), "needs_attention");
-  assert.equal(terminalOutcome(null, "supervisor_signal", undefined), "needs_attention");
-  assert.equal(terminalOutcome(0, "supervisor_signal", "succeeded", new Date()), "needs_attention");
+  for (const reason of ["operator_stop", "supervisor_signal"]) {
+    assert.equal(terminalOutcome(null, reason, "running"), "needs_attention", reason);
+    assert.equal(terminalOutcome(null, reason, undefined), "needs_attention", reason);
+    assert.equal(terminalOutcome(0, reason, "succeeded", new Date()), "needs_attention", reason);
+  }
 });
 test("one failed job-file write does not fail the writes after it", async () => {
   let calls = 0;

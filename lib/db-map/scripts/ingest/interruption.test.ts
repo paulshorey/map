@@ -192,6 +192,50 @@ test("an interrupted attempt is recorded as paused or interrupted, never as fail
   }
 });
 
+test("a run that lost its heartbeat is never stored as a pause", async () => {
+  const finished = async (status: string, reason: string, heartbeat?: Error, error?: Error) => {
+    const writes: unknown[][] = [];
+    const lock = {
+      query: async (_sql: string, params?: unknown[]) => {
+        if (params) writes.push(params);
+        return { rows: [] };
+      },
+      release: () => undefined,
+    } as unknown as PoolClient;
+    const ex = new Execution({} as Pool, randomUUID(), randomUUID(), lock);
+    try {
+      if (heartbeat) (ex as unknown as { heartbeatError: unknown }).heartbeatError = heartbeat;
+      await ex.finish(status, reason, error);
+      // The run row: [id, status, stop_reason, fatal_error].
+      return writes[1]!.slice(1);
+    } finally {
+      await rm(ex.logPath, { force: true });
+    }
+  };
+  const lost = new Error("canceling statement due to statement timeout");
+  // A stage saw only the stop flag and returned as if the run had been paused.
+  assert.deepEqual(await finished("paused", "heartbeat_failed", lost), [
+    "failed",
+    "heartbeat_failed",
+    lost.message,
+  ]);
+  assert.deepEqual(await finished("waiting_budget", "provider_daily_quota", lost), [
+    "failed",
+    "heartbeat_failed",
+    lost.message,
+  ]);
+  // A failure already being recorded keeps its own cause; finished work stays finished.
+  const stage = new Error("Report exited 1");
+  assert.deepEqual(await finished("failed", "stage_error", lost, stage), [
+    "failed",
+    "stage_error",
+    stage.message,
+  ]);
+  assert.deepEqual(await finished("succeeded", "completed", lost), ["succeeded", "completed", null]);
+  // With a healthy heartbeat a pause stays a pause.
+  assert.deepEqual(await finished("paused", "pause_requested"), ["paused", "pause_requested", null]);
+});
+
 test("a managed stage refused while pausing leaves a paused attempt, not a failed one", async () => {
   const f = execution();
   try {

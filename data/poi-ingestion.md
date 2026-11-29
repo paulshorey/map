@@ -634,8 +634,11 @@ a failure elsewhere) or when the execution aborts while the record is in flight.
   earlier full run is paused on request adopts that run and resumes it, because listing the
   file asks for it to be imported; remove the file from the plan to keep it paused. A pause
   at the run's own provider caps or a `--stop-after` target still needs a decision.
-- A supervisor that receives a signal reports `paused` only when the run is stored as
-  `paused`; a worker that had to be killed, or whose run cannot be read, is `needs_attention`.
+- A supervisor stopped on request (`ingest:supervise stop` or a signal) reports `paused`
+  only when the run is stored as `paused`; a worker that had to be killed, or whose run
+  cannot be read, is `needs_attention`.
+- A run that lost its heartbeat for good ends `failed` with reason `heartbeat_failed`, also
+  when the stage that was running only saw the stop and returned as if paused.
 
 One failed heartbeat statement (a 10 s statement timeout on a busy database) is retried at
 the next beat; a second in a row, or any connection error, still ends the run.

@@ -591,13 +591,21 @@ export class Execution {
   async finish(status: string, reason: string, error?: unknown) {
     if (this.closed) return;
     this.closed = true;
+    clearInterval(this.timer);
+    await this.pulse;
+    // A heartbeat that failed for good aborted the execution. A stage can see only the stop
+    // flag and return as if it had been paused; the run did not pause, it lost its
+    // heartbeat, and must not be stored as a resumable pause. Finished work stays finished.
+    if (this.heartbeatError && !error && status !== "succeeded") {
+      status = "failed";
+      reason = "heartbeat_failed";
+      error = this.heartbeatError;
+    }
     this.journal("execution_finished", {
       status,
       reason,
       error: error ? errorDetails(error) : undefined,
     });
-    clearInterval(this.timer);
-    await this.pulse;
     process.off("SIGINT", this.onSignal);
     process.off("SIGTERM", this.onSignal);
     try {

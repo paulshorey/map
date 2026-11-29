@@ -93,6 +93,16 @@ test("only a request that was never sent is discarded", async () => {
   assert.equal(queries.length, 0);
 });
 
+test("a request row that cannot be removed does not turn the interruption into a failure", async () => {
+  const down = {
+    query: async () => {
+      throw new Error("Connection terminated unexpectedly");
+    },
+  } as unknown as Pool;
+  // The caller rethrows the interruption itself, never the cleanup's database error.
+  assert.equal(await discardUnsentRequest(down, "request", new IngestInterrupted()), true);
+});
+
 test("an interrupted record keeps its normalization state and gets its job attempt back", async () => {
   const aborted = new AbortController();
   aborted.abort(new Error("heartbeat failed"));

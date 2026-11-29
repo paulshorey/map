@@ -313,8 +313,8 @@ export async function getOverview(
       ? (
           await client.query(
             `SELECT provider,operation,http_status,quota,concurrency,started_at FROM research_ingest_provider_calls
-      WHERE run_id=$1 ORDER BY started_at DESC LIMIT 5`,
-            [run],
+      WHERE run_id=$1 AND error->>'code' IS DISTINCT FROM $2 ORDER BY started_at DESC LIMIT 5`,
+            [run, INTERRUPTED_CODE],
           )
         ).rows
       : [];
