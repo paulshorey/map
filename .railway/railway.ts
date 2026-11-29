@@ -20,6 +20,9 @@ export default defineRailway((ctx) => {
       ],
     },
     deploy: {
+      // Runs in the built image before the new deployment starts; a failure keeps the old one.
+      // It migrates only when `main` or `prod` is deploying (see lib/db-map/migrations/README.md).
+      preDeployCommand: ["pnpm --filter @lib/db-map db:migrate:deploy"],
       startCommand: "pnpm --filter ./apps/map start",
       healthcheckPath: "/api/health",
       healthcheckTimeout: 30,

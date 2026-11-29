@@ -185,6 +185,7 @@ only to Railway's supported bot identities.
 | Root directory     | unset; build from monorepo root       | unset; build from monorepo root       |
 | Builder            | Railpack                              | Railpack                              |
 | Build              | `pnpm --filter ./apps/map build`      | `pnpm --filter ./apps/map build`      |
+| Pre-deploy         | `pnpm --filter @lib/db-map db:migrate:deploy` | `pnpm --filter @lib/db-map db:migrate:deploy` |
 | Start              | `pnpm --filter ./apps/map start`      | `pnpm --filter ./apps/map start`      |
 | Watch paths        | app, shared libs, workspace manifests | app, shared libs, workspace manifests |
 | Healthcheck        | `/api/health`, 30 seconds             | `/api/health`, 30 seconds             |
@@ -194,6 +195,18 @@ Health endpoints:
 
 - dev: `https://appsmap-dev-cb30.up.railway.app/api/health`
 - production: `https://map-production-5966.up.railway.app/api/health`
+
+The pre-deploy command applies pending database migrations before a new deployment
+starts, and only when `main` or `prod` is the deploying branch; pull-request previews
+skip it. A failed migration fails the deployment and the previous one keeps serving.
+It refuses to run while an ingestion worker is active. See
+[migrations](../lib/db-map/migrations/README.md). Apply this setting to production only
+after `prod` contains the `db:migrate:deploy` script, or its deployments will fail.
+
+As planned on 2026-11-28, merging applies the pre-deploy command to Experimental/dev
+`apps/map` only, where it skips because that service has no `DB_MAP_URL`. Map/dev `map`,
+which uses the shared ingestion database, receives it only after the destructive-plan
+blocker above is reconciled.
 
 The app start script binds to Railway's `PORT`. Generated Railway domains and platform
 defaults are omitted from the authoring file as recommended by Railway's importer.

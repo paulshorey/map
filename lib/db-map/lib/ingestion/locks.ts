@@ -64,3 +64,10 @@ export async function importQueuePresenceHolder(db: {
   if (!name) return null;
   return name.startsWith("import-queue:") ? name.slice("import-queue:".length) : name;
 }
+
+/**
+ * Held for its whole run by `db:migrate`, so two runs never apply the same file.
+ * `scripts/migrate.mjs` cannot import TypeScript and reads this number from this file's text:
+ * keep the declaration on one line.
+ */
+export const MIGRATION_LOCK = 9;
