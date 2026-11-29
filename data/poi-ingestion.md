@@ -40,13 +40,24 @@ eligible POI still uses the LLM. Explicit `--no-llm` remains a diagnostic option
 
 Run **one full import process at a time**, queuing additional files. Record concurrency and
 provider admission operate inside that process. `canonicalLane` is a process-local semaphore;
-the matcher separately uses a database-wide, fail-fast advisory lock. Two full workers with
-different source locks can therefore both extract/normalize, then collide at matching with
-`Another ingest:match process is already running.` This is a coordination failure, not evidence
-of a provider outage or a pool checkout timeout. Preserve both cohorts/artifacts and diagnose
-before resuming. Queue the next file until the first run is verified and its process/locks exit.
-Cross-process waiting/serialization would require a separate stop-aware implementation and
-multi-process validation; removing the matching guard is unsafe.
+the matcher separately uses a database-wide, fail-fast advisory lock (the match guard). Two
+full workers with different source locks can therefore both extract/normalize, then collide at
+matching with `Another ingest:match process is already running.` This is a coordination
+failure, not evidence of a provider outage or a pool checkout timeout. Preserve both
+cohorts/artifacts and diagnose before resuming. Queue the next file until the first run is
+verified and its process/locks exit. Cross-process waiting/serialization between matchers
+would require a separate stop-aware implementation and multi-process validation; removing the
+matching guard is unsafe.
+
+The match guard has its own key, separate from the canonical writer lock that every canonical
+transaction of the ingestion pipeline takes (the seed and KML/JSON import scripts do not). Only a second matcher trips the guard. Another process that is inside a
+canonical transaction (a review-flag refresh, a canonical rebuild, an activation of a linked
+record) does not: the matcher's transactions wait for that transaction to end, and the other
+process waits for the matcher's current transaction, not for its whole run. The exception is
+a consolidation sweep, which plans merges from one read and applies them in later
+transactions: it holds the writer lock from its first read to its last merge, so writers in
+other processes wait for the whole sweep. Lock keys are registered in
+[`lib/ingestion/locks.ts`](../lib/db-map/lib/ingestion/locks.ts).
 
 A record that cannot be located from its own data is dropped automatically and does not
 hold up its file; see [unlocatable records](#unlocatable-records-are-dropped).
@@ -417,9 +428,10 @@ The shared LLM client defaults to Fireworks serverless
 `accounts/fireworks/models/glm-5p3-flash` at
 `https://api.fireworks.ai/inference/v1`, using shell-injected `FIREWORKS_API_KEY`.
 This covers normalization, prose dates, match adjudication, and description fusion.
-There is no separate thinking model ID. Remove stale DeepInfra `LLM_PROVIDER`,
-`LLM_MODEL`, and `LLM_BASE_URL` overrides when switching; the client rejects an
-inconsistent provider/endpoint before accessing a key or sending a request.
+There is no separate thinking model ID. `LLM_PROVIDER` and `LLM_BASE_URL` accept
+only the Fireworks values, and `LLM_MODEL` must start with `accounts/`, the prefix of a
+Fireworks resource ID; the client rejects anything else before accessing a key or sending
+a request.
 See [.env.example](../.env.example) for the non-secret configuration catalog.
 
 `LLM_THINKING_BUDGET_TOKENS` defaults to 256 for GLM and must be a positive integer.
@@ -617,15 +629,23 @@ a failure elsewhere) or when the execution aborts while the record is in flight.
   reason. An abort still fails the run once, for the abort's own cause.
 - A run paused on request (`pause_requested`, `SIGTERM`, `SIGINT`) is resumable without
   diagnosis. The import queue stops as `stopped`, not `needs_attention`, and `resume`
-  continues the same run after maintenance has ended. A pause at the run's own provider
-  caps or a `--stop-after` target still needs a decision.
+  continues the same run after maintenance has ended. The queue never resumes by itself a
+  run it watched being paused. A queue that is started on, or later reaches, a file whose
+  earlier full run is paused on request adopts that run and resumes it, because listing the
+  file asks for it to be imported; remove the file from the plan to keep it paused. A pause
+  at the run's own provider caps or a `--stop-after` target still needs a decision.
+- A supervisor stopped on request (`ingest:supervise stop` or a signal) reports `paused`
+  only when the run is stored as `paused`; a worker that had to be killed, or whose run
+  cannot be read, is `needs_attention`.
+- A run that lost its heartbeat for good ends `failed` with reason `heartbeat_failed`, also
+  when the stage that was running only saw the stop and returned as if paused.
 
 One failed heartbeat statement (a 10 s statement timeout on a busy database) is retried at
 the next beat; a second in a row, or any connection error, still ends the run.
 
 Each managed invocation owns a PostgreSQL session advisory lock for its source. Heartbeats
-use that connection; losing it terminates the worker. The matcher also holds its existing
-global match lock during match/consolidation work. Locks protect managed workers; avoid
+use that connection; losing it terminates the worker. The matcher also holds its
+global match guard during match/consolidation work. Locks protect managed workers; avoid
 concurrent standalone mutations or cleanup, which do not share the managed source lock.
 
 On an abrupt kill, the database may still say running. After acquiring the source lock,

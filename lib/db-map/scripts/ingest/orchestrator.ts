@@ -36,7 +36,7 @@ import {
   type ResolvedSourceFile,
 } from "./source-file.js";
 import { getExtractor } from "./sources.js";
-import { interruption } from "./interruption.js";
+import { pausesRun } from "./interruption.js";
 import type { RawRecord } from "./types.js";
 import { rebuildCanonicalPoi } from "./merge.js";
 
@@ -1619,6 +1619,9 @@ export async function runOrchestration(
         return result;
       },
     });
+    // A heartbeat lost as the last record finished stops the run like a pause would; it
+    // must end as the failure it is, not as a pause named heartbeat_failed.
+    ex.check();
     if (schedule.budget || schedule.partial || schedule.paused) {
       finalStatus = schedule.budget
         ? "waiting_budget"
@@ -1731,12 +1734,15 @@ export async function runOrchestration(
   } catch (error) {
     // A whole-run stage (consolidation) refused because the execution is stopping was
     // interrupted, not broken: the run pauses with the stop's own reason and resumes later.
-    // An abort is different: the run fails below for whatever aborted it.
-    if (interruption(error) === "stopped") {
+    const abort = ex.abortController.signal;
+    if (pausesRun(error, abort)) {
       finalStatus = "paused";
       reason = ex.stopReason || "interrupted";
       return;
     }
+    // An abort is different: the run fails for whatever aborted it, even when the error
+    // that surfaced is only a call the abort caused to be refused.
+    if (abort.aborted && pausesRun(error)) error = abort.reason ?? error;
     finalStatus = "failed";
     reason = failureStopReason(error);
     await ex.finish("failed", reason, error);

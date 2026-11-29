@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { test } from "node:test";
 import type { Pool, PoolClient } from "pg";
 import { Execution, heartbeatFailureTolerated } from "./execution.js";
@@ -10,6 +10,7 @@ import {
   interruption,
   isInterruption,
   isInterruptionStopReason,
+  pausesRun,
 } from "./interruption.js";
 import { ProviderLimiter } from "./concurrency.js";
 import { LlmError } from "./providers/llm.js";
@@ -43,6 +44,23 @@ test("only a refused admission or an aborted execution is an interruption", () =
   assert.equal(interruption(signal.signal.reason, signal.signal), "aborted");
   // A refused admission stays "stopped": nothing was sent for it.
   assert.equal(interruption(new IngestInterrupted(), signal.signal), "stopped");
+});
+
+test("a refusal pauses a run only while nothing has aborted the execution", () => {
+  const signal = new AbortController();
+  assert.equal(pausesRun(new IngestInterrupted(), signal.signal), true);
+  assert.equal(pausesRun(new IngestInterrupted()), true);
+  // A real failure never pauses a run, before or after an abort.
+  assert.equal(pausesRun(new Error("Report exited 1"), signal.signal), false);
+  assert.equal(
+    pausesRun(Object.assign(new Error("runaway"), { code: "provider_runaway_guard" }), signal.signal),
+    false,
+  );
+  // A lost heartbeat stops admission too. The refusal it causes must not turn the failed
+  // run into a pause.
+  signal.abort(new Error("heartbeat failed"));
+  assert.equal(pausesRun(new IngestInterrupted(), signal.signal), false);
+  assert.equal(pausesRun(new Error("Report exited 1"), signal.signal), false);
 });
 
 test("the provider limiter's refusal is classified by the shared predicate", async () => {
@@ -150,9 +168,72 @@ test("an interrupted attempt is recorded as paused or interrupted, never as fail
     assert.equal(f.attempts[2]!.status, "interrupted");
     assert.equal(f.attempts[2]!.output.interruption, "aborted");
     assert.equal(f.attempts[2]!.output.reason, "heartbeat_failed");
+
+    // What a cut-short record threw by itself is kept in the private journal; the abort's
+    // own cause is not repeated on every record.
+    await assert.rejects(
+      f.ex.attempt("report", "run", {}, async () => {
+        throw new Error("record_id mismatch");
+      }, false),
+      /record_id mismatch/,
+    );
+    assert.equal(f.attempts[3]!.status, "interrupted");
+    const journal = (await readFile(f.ex.logPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.event === "attempt_interrupted");
+    assert.deepEqual(
+      journal.map((entry) => entry.details.error?.message),
+      [undefined, undefined, "record_id mismatch"],
+    );
   } finally {
     await f.cleanup();
   }
+});
+
+test("a run that lost its heartbeat is never stored as a pause", async () => {
+  const finished = async (status: string, reason: string, heartbeat?: Error, error?: Error) => {
+    const writes: unknown[][] = [];
+    const lock = {
+      query: async (_sql: string, params?: unknown[]) => {
+        if (params) writes.push(params);
+        return { rows: [] };
+      },
+      release: () => undefined,
+    } as unknown as PoolClient;
+    const ex = new Execution({} as Pool, randomUUID(), randomUUID(), lock);
+    try {
+      if (heartbeat) (ex as unknown as { heartbeatError: unknown }).heartbeatError = heartbeat;
+      await ex.finish(status, reason, error);
+      // The run row: [id, status, stop_reason, fatal_error].
+      return writes[1]!.slice(1);
+    } finally {
+      await rm(ex.logPath, { force: true });
+    }
+  };
+  const lost = new Error("canceling statement due to statement timeout");
+  // A stage saw only the stop flag and returned as if the run had been paused.
+  assert.deepEqual(await finished("paused", "heartbeat_failed", lost), [
+    "failed",
+    "heartbeat_failed",
+    lost.message,
+  ]);
+  assert.deepEqual(await finished("waiting_budget", "provider_daily_quota", lost), [
+    "failed",
+    "heartbeat_failed",
+    lost.message,
+  ]);
+  // A failure already being recorded keeps its own cause; finished work stays finished.
+  const stage = new Error("Report exited 1");
+  assert.deepEqual(await finished("failed", "stage_error", lost, stage), [
+    "failed",
+    "stage_error",
+    stage.message,
+  ]);
+  assert.deepEqual(await finished("succeeded", "completed", lost), ["succeeded", "completed", null]);
+  // With a healthy heartbeat a pause stays a pause.
+  assert.deepEqual(await finished("paused", "pause_requested"), ["paused", "pause_requested", null]);
 });
 
 test("a managed stage refused while pausing leaves a paused attempt, not a failed one", async () => {

@@ -1,4 +1,4 @@
-import { currentAttempt, artifactTransaction } from "../execution.js";
+import { currentAttempt, artifactTransaction, errorDetails } from "../execution.js";
 import { interruption, isInterruption } from "../interruption.js";
 import { isTransientProviderError } from "../provider-recovery.js";
 import { randomUUID } from "node:crypto";
@@ -346,7 +346,15 @@ export async function discardUnsentRequest(
   await db.query(
     `DELETE FROM research_normalization_requests WHERE id = $1 AND status = 'started'`,
     [requestId],
-  );
+  )
+    // A cleanup that fails must not replace the interruption with a database error, which
+    // would label this record failed. The row then stays `started`, which is not a failure.
+    .catch((failure) =>
+      currentAttempt()?.execution.journal("unsent_request_not_discarded", {
+        request_id: requestId,
+        error: errorDetails(failure),
+      }),
+    );
   return true;
 }
 

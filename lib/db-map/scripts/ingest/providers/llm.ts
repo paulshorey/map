@@ -102,12 +102,12 @@ export function chatRequestSettings(maxTokens = 1024) {
     baseUrl !== "https://api.fireworks.ai/inference/v1"
   ) {
     throw new LlmError(
-      "Set LLM_PROVIDER=fireworks and LLM_BASE_URL=https://api.fireworks.ai/inference/v1; remove stale DeepInfra overrides",
+      "LLM_PROVIDER must be fireworks and LLM_BASE_URL must be https://api.fireworks.ai/inference/v1; remove other overrides",
     );
   }
   if (!model.startsWith("accounts/")) {
     throw new LlmError(
-      "LLM_MODEL must use a Fireworks resource ID (accounts/...); remove stale DeepInfra model overrides",
+      "LLM_MODEL must use a Fireworks resource ID (accounts/...)",
     );
   }
   if (

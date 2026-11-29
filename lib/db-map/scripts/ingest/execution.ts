@@ -548,6 +548,14 @@ export class Execution {
           target,
           interruption: interrupted,
           reason,
+          // What a cut-short record threw may be a failure of its own that the abort hid.
+          // It is kept here, in the private journal, and shows again when the record is
+          // retried on resume; the abort's cause itself is recorded once, on the execution.
+          error:
+            interrupted === "aborted" &&
+            error !== this.abortController.signal.reason
+              ? errorDetails(error)
+              : undefined,
         });
         await this.db
           .query(
@@ -583,13 +591,21 @@ export class Execution {
   async finish(status: string, reason: string, error?: unknown) {
     if (this.closed) return;
     this.closed = true;
+    clearInterval(this.timer);
+    await this.pulse;
+    // A heartbeat that failed for good aborted the execution. A stage can see only the stop
+    // flag and return as if it had been paused; the run did not pause, it lost its
+    // heartbeat, and must not be stored as a resumable pause. Finished work stays finished.
+    if (this.heartbeatError && !error && status !== "succeeded") {
+      status = "failed";
+      reason = "heartbeat_failed";
+      error = this.heartbeatError;
+    }
     this.journal("execution_finished", {
       status,
       reason,
       error: error ? errorDetails(error) : undefined,
     });
-    clearInterval(this.timer);
-    await this.pulse;
     process.off("SIGINT", this.onSignal);
     process.off("SIGTERM", this.onSignal);
     try {
