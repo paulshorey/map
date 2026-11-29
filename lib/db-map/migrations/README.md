@@ -32,9 +32,10 @@ transaction-mode pooler.
 
 A `-- cursor:no-transaction` file and its history row are two separate commits. If the run
 stops between them, or the statement fails partway, the file is still pending and the next
-run sends it again. First drop the index that file names, whether it was left invalid or
-was fully built (`DROP INDEX CONCURRENTLY IF EXISTS <name>`), so the file can run from the
-start.
+run sends it again. First look at the index that file names (`\d <name>` in `psql`). If it
+is this file's index, left invalid or fully built, drop it
+(`DROP INDEX CONCURRENTLY <name>`) so the file can run from the start. If it is on another
+table or has other columns, the name was already taken: leave it and rename the new index.
 
 ## Deploys
 
