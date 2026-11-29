@@ -25,9 +25,9 @@ Three reasons this fits the project better than Git LFS:
 3. **The goal is to collect far more data.** 715 MiB fits anywhere. The next
    country-scale extract will not fit in Git, and LFS meters every download.
 
-Do not rewrite Git history. GitHub holds 151 MB in total, so a rewrite could save
-about 141 MiB at most, and it would break every open pull request, worktree and
-recorded commit ID.
+Do not rewrite Git history. GitHub holds 151 MB in total and captures are about
+106 MiB of it, so that is the most a rewrite could save. It would break every open
+pull request, worktree and recorded commit ID.
 
 ## Decisions for the owner
 
@@ -54,27 +54,27 @@ independent of the migration.
 Measured on `main` at `51b6e81` on 2026-11-28. Sizes are binary: 1 MiB is
 1,048,576 bytes. GitHub reports its own figure in MB.
 
-| Fact                                               | Value                                                                      |
-| -------------------------------------------------- | -------------------------------------------------------------------------- |
-| Tracked files under `data/` and `lib/db-map/data/` | 283 files, 773 MiB                                                         |
-| Files of 1 MiB or more                             | 49 files, 759 MiB                                                          |
-| Of those, captures under `data/poi/`               | 47 files, 715 MiB (749,503,187 bytes). These are the files to move         |
-| Of those, GeoNames reference data                  | 2 files, 44 MiB, under `lib/db-map/data/geonames`. These stay              |
-| Files under 1 MiB                                  | 234 files, 14 MiB                                                          |
-| Largest file                                       | `rv_campgrounds_data/ridb/campsites_rv_hookup.csv`, 77.3 MiB               |
-| Largest folder                                     | `data/poi/music-festivals`, 557 MiB. Its 16 MusicBrainz shards are 470 MiB |
-| Repository size reported by GitHub                 | 151 MB (`gh api repos/paulshorey/map --jq .size` returns 151130 KB)        |
-| Reachable history in the local clone               | 147 MiB packed. Files of 1 MiB or more are 141 MiB of that                 |
-| Local `.git` in the primary checkout               | 857 MB                                                                     |
-| Data checked out into each worktree                | 729 MiB under `data/`                                                      |
-| Repository visibility on GitHub                    | Public                                                                     |
+| Fact                                               | Value                                                                                                       |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Tracked files under `data/` and `lib/db-map/data/` | 283 files, 773 MiB                                                                                          |
+| Files of 1 MiB or more                             | 49 files, 759 MiB                                                                                           |
+| Of those, captures under `data/poi/`               | 47 files, 715 MiB (749,503,187 bytes). These are the files to move                                          |
+| Of those, GeoNames reference data                  | 2 files, 44 MiB, under `lib/db-map/data/geonames`. These stay                                               |
+| Files under 1 MiB                                  | 234 files, 14 MiB                                                                                           |
+| Largest file                                       | `rv_campgrounds_data/ridb/campsites_rv_hookup.csv`, 77.3 MiB                                                |
+| Largest folder                                     | `data/poi/music-festivals`, 557 MiB. Its 16 MusicBrainz shards are 470 MiB                                  |
+| Repository size reported by GitHub                 | 151 MB (`gh api repos/paulshorey/map --jq .size` returns 151130 KB)                                         |
+| Reachable history of `main` in the local clone     | 146 MiB packed. Captures of 1 MiB or more, past and present, are 106 MiB of that; GeoNames files are 35 MiB |
+| Local `.git` in the primary checkout               | 858 MiB (900 MB)                                                                                            |
+| Data checked out into each worktree                | 729 MiB under `data/`                                                                                       |
+| Repository visibility on GitHub                    | Public                                                                                                      |
 
 Captures compress about ten times in Git: the 47 files are 715 MiB on disk and
 71 MiB in the pack.
 
 Two findings change the picture from the earlier review:
 
-- **Most of the local `.git` is not capture history.** 706 MiB of the 857 MB is one
+- **Most of the local `.git` is not capture history.** 706 MiB of the 858 MiB is one
   blob that no branch, stash or reflog refers to. GitHub's 151 MB shows it is not
   part of the pushed history. See
   [Local cleanup](#local-cleanup-separate-from-this-plan).
@@ -170,13 +170,8 @@ One file, `data/capture-manifest.jsonl`, tracked in Git. It sits outside
 One line per externalized file, sorted by path, so a refreshed capture is a
 one-line diff:
 
-```json
-{
-  "path": "data/poi/music-festivals/apis/musicbrainz_festivals_01_of_16.json",
-  "bytes": 38384116,
-  "sha256": "<64 hex>",
-  "captured_at": "2026-10-14"
-}
+```text
+{"path":"data/poi/music-festivals/apis/musicbrainz_festivals_01_of_16.json","bytes":38384116,"sha256":"<64 hex>","captured_at":"2026-10-14"}
 ```
 
 | Field         | Meaning                                                                              |
@@ -188,6 +183,10 @@ one-line diff:
 
 Only the script writes the manifest. Every `path` is under `data/poi/`.
 
+Size decides only for a file the manifest does not list yet. Once a path is in the
+manifest it stays there, even if a later version is smaller than 1 MiB, until
+someone removes it with `captures remove`.
+
 The manifest does not replace
 [`expected-captures.json`](../data/poi-research/expected-captures.json). That
 catalog is reviewed by hand and says which captures should exist and how to treat
@@ -195,15 +194,17 @@ them. The manifest is generated and says exactly which bytes they are.
 
 ### What stays in Git
 
-- Captures under 1 MiB (213 files under `data/poi/`, 13 MiB). They stay reviewable
-  as diffs in pull requests.
+- The 213 files under 1 MiB in `data/poi/` (13 MiB): 201 captures and 12 notes and
+  scripts. They stay reviewable as diffs in pull requests.
 - READMEs, notes, the catalog and the manifest.
 - `lib/db-map/data/geonames` (44 MiB) for now. It is reference data that code
   loads, not a capture, and the inventory scan never sees it. Moving it is a
   possible follow-up.
 
-After the cutover, externalized paths are listed in a generated block of the root
-`.gitignore`, which `captures add` maintains. Two checks keep the rule true:
+Manifest paths are listed in a generated block of the root `.gitignore`, which
+`captures add` and `captures remove` maintain from phase 1 on. Ignoring a file that
+Git still tracks changes nothing, so the block is harmless before the cutover.
+After it, two checks keep the rule true:
 
 - In CI: no tracked file under `data/poi/` is 1 MiB or larger.
 - In the checkout that holds the files: every file of 1 MiB or more under
@@ -223,6 +224,7 @@ dependency, with region `auto`.
 | `pnpm captures fetch --replace [path]` | For a changed file: moves the existing file into the cache under its own hash, then places the manifest version.                                       |
 | `pnpm captures verify`                 | Hashes every manifest file on disk. Exits non-zero on any absent, changed or extra file.                                                               |
 | `pnpm captures add <path>`             | Hashes a new or refreshed capture, uploads it, reads it back and compares the hash, then updates the manifest and the ignore block.                    |
+| `pnpm captures remove <path>`          | Drops the path from the manifest and the ignore block. Leaves the file on disk and the object in the bucket.                                           |
 | `pnpm captures verify --remote`        | Confirms every manifest object exists in the bucket with the right size. With `--hash`, downloads each object and compares its SHA-256.                |
 
 Details an implementer needs:
@@ -243,8 +245,19 @@ Details an implementer needs:
 - **A refreshed capture.** After a pull changes a manifest line, the old file is
   still on disk and shows as changed. `fetch --replace` swaps it. Plain `fetch`
   will not, so a capture someone edited locally is never overwritten silently.
-- **A removed or renamed capture.** Its old file is ignored by Git and still on
-  disk, so the scan would keep finding it. It shows as extra; delete it or `add` it.
+- **A removed or renamed capture.** `captures remove <old path>`, then delete the
+  file or `captures add <new path>`. In another checkout that pulls the change, the
+  old file is no longer ignored and shows as extra; delete it there.
+- **The Git index.** The script never stages, unstages or untracks anything. Before
+  the cutover the 47 files stay tracked. After it, a tracked capture that grows past
+  1 MiB needs `captures add <path>` and then `git rm --cached <path>`; `add` prints
+  that command when the path is tracked, and the CI size check fails if it is
+  skipped. A capture that shrinks below 1 MiB stays in the manifest.
+- **A capture a run is reading.** `add` and `fetch --replace` change the bytes at a
+  path. A run hashes the file when it starts and opens it again to extract, so a
+  swap in between would let it record one version and read another. Treat both
+  commands as a change to an in-use source: run them only when no import of that
+  file is running, as the process-control procedure already requires.
 
 Configuration comes from the shell, never from `.env`:
 `CAPTURES_S3_ENDPOINT`, `CAPTURES_S3_BUCKET`, `CAPTURES_S3_ACCESS_KEY_ID` and
@@ -258,10 +271,17 @@ that is not in the bucket.
 ### Local cache and worktrees
 
 `fetch` stores each object once in `~/.cache/poi-map/captures/` (override with
-`POI_CAPTURE_CACHE`) and places it in the worktree as a copy-on-write clone, which
-APFS supports. Cached objects are read-only. A second worktree then costs almost no
-disk, and only a worktree that runs ingestion or the tests below needs to fetch at
-all. Linux hosts fall back to a plain copy, which costs the full size per worktree.
+`POI_CAPTURE_CACHE`) and places it in the worktree as a copy-on-write clone
+(Node's `COPYFILE_FICLONE`). Cached objects are read-only. On the Mac, where APFS
+supports clones and the worktrees live, a second worktree then costs almost no
+disk. Only a worktree that runs ingestion or needs a capture for a test has to
+fetch at all.
+
+On a filesystem without clones, which includes ext4 on most Linux hosts, the same
+call makes a plain copy and each fetching worktree costs the full 715 MiB. Hard
+links would avoid that but let an edit in one worktree change the cache, so they
+are not used. Cloud agents normally hold one checkout, so this costs them nothing
+extra today.
 
 ### How the pipeline verifies a file before use
 
@@ -288,6 +308,13 @@ function as `ingest:inventory --refresh`, so one guard covers both. A scan there
 needs every manifest file present. Fetching only some paths is enough for tests and
 for importing one file whose inventory row is current.
 
+The guard checks a checkout against its own manifest. It does not make a scan from
+a branch with a different set of captures safe for the shared inventory, which is
+true today as well. Keep refreshing inventory from the primary checkout on `main`.
+
+At run start, the hash that passed the manifest check is the one passed on to
+create the run's file version, instead of hashing the path a second time.
+
 The bucket keeps every version that was ever added, and each run records the hash
 of the file it read. So any run made after the migration can be repeated from the
 same bytes. Versions that were replaced before the migration exist only in Git
@@ -300,25 +327,37 @@ Measured by moving the 47 files aside in a worktree and running the six unit tes
 files that name one of them, with no database or provider configured. Eight tests
 fail, each with `ENOENT` on a capture:
 
-| Test file                                            | Failing tests | Capture it needs                         |
-| ---------------------------------------------------- | ------------- | ---------------------------------------- |
-| `lib/ingestion/registered-captures.test.ts`          | 2 of 2        | Festival Atlas JSON; RIDB facilities CSV |
-| `lib/ingestion/source-file.test.ts`                  | 1 of 1        | The Dyrt CSV                             |
-| `scripts/ingest/database-source-controls.test.ts`    | 1 of 1        | JamBase JSON                             |
-| `scripts/ingest/extractors/musicbrainz.test.ts`      | 2 of 11       | MusicBrainz shard 01                     |
-| `scripts/ingest/extractors/thatfestivalsite.test.ts` | 1 of 4        | That Festival Site JSON                  |
-| `scripts/ingest/location.test.ts`                    | 1 of 27       | JamBase JSON                             |
+| Test file                                            | Failing tests | Capture it needs                                                       |
+| ---------------------------------------------------- | ------------- | ---------------------------------------------------------------------- |
+| `lib/ingestion/registered-captures.test.ts`          | 2 of 2        | Festival Atlas JSON; RIDB facilities CSV, then OSM `caravan_sites.csv` |
+| `lib/ingestion/source-file.test.ts`                  | 1 of 1        | The Dyrt CSV                                                           |
+| `scripts/ingest/database-source-controls.test.ts`    | 1 of 1        | JamBase JSON                                                           |
+| `scripts/ingest/extractors/musicbrainz.test.ts`      | 2 of 11       | MusicBrainz shard 01                                                   |
+| `scripts/ingest/extractors/thatfestivalsite.test.ts` | 1 of 4        | That Festival Site JSON                                                |
+| `scripts/ingest/location.test.ts`                    | 1 of 27       | JamBase JSON, then That Festival Site JSON                             |
 
-`scripts/ingest/test-extractors.ts` (`ingest:test-extractors`) also stops, at the
-BGCI JSON. Even a test that only resolves a path fails, because `resolveSourceFile`
-calls `stat` on the file.
+Each test stops at its first missing file, so the second capture in a row was read
+from the test's source, not seen in the failure. `scripts/ingest/test-extractors.ts`
+(`ingest:test-extractors`) also stops, at the BGCI JSON. Even a test that only
+resolves a path fails, because `resolveSourceFile` calls `stat` on the file.
 
 The `Location regression` workflow runs `musicbrainz.test.ts` on every pull
-request that touches `lib/db-map/`, so CI would turn red after the cutover unless
-these tests change first. Phase 2
-therefore gives each of them a small committed fixture: a few records cut from the
-capture, kept under 1 MiB, that preserve the assertion. CI gets no bucket
-credential.
+request to `main` that touches `lib/db-map/`, so CI would turn red after the
+cutover unless these tests change first. CI gets no bucket credential. Phase 2
+therefore changes the tests:
+
+- **Small committed fixtures** for the assertions a few records can carry: a
+  handful of records cut from the capture, under 1 MiB, kept outside `data/poi/` so
+  the inventory scan does not treat them as captures.
+- **A way to supply fixture bytes under the registered path.** `resolveSourceFile`
+  both calls `stat` on the real path and picks the extractor from it, so a test
+  cannot simply point at a different file. The tests need a small seam for this,
+  such as an optional root directory, which the scan already accepts.
+- **Full-capture tests that skip when the capture is absent.** The That Festival
+  Site test asserts exactly 1,415 records and that every ID is unique, which no
+  small fixture can show. It and the BGCI smoke script keep reading the real file,
+  report a skip when it is not there, and run in the phase 3 check with the
+  captures fetched.
 
 Only the test files that name a large capture were run this way. Phase 2's
 acceptance check covers the rest: every unit test and the CI workflow pass in a
@@ -339,9 +378,9 @@ checkout with none of the 47 files.
 
 ## Git history
 
-Leave it. Files of 1 MiB or more take 141 MiB of the 147 MiB of packed history, so
-a rewrite would shrink a 151 MB repository to a few megabytes. It would also change
-every commit ID. That breaks open pull requests and worktrees, the commit IDs
+Leave it. Captures of 1 MiB or more, past and present, take 106 MiB of the 146 MiB
+of packed history on `main`, so removing them would save at most that much of a
+151 MB repository. It would also change every commit ID. That breaks open pull requests and worktrees, the commit IDs
 stored in `research_ingest_inventory_scans.git_commit`, and links in merged pull
 requests. Old captures staying in history is also a free backup of today's files.
 
@@ -350,7 +389,7 @@ licensing problem. That is a separate decision with its own plan.
 
 ### Local cleanup, separate from this plan
 
-One blob accounts for 706 MiB of the primary checkout's 857 MB `.git`
+One blob accounts for 706 MiB of the primary checkout's 858 MiB `.git`
 (`21ae84e193330ad290cab2008c1f0fbd3418757e`). It starts with a ZIP header but does
 not open as an archive, so it is probably a truncated download that was once
 staged. `git fsck --unreachable` lists it: no branch, stash, reflog or index refers
@@ -358,9 +397,11 @@ to it.
 
 `git gc --prune=now` would reclaim the space. No reflog needs expiring first, so
 the two old stashes and the reflogs are unaffected. The command also permanently
-deletes 131 other unreferenced objects, including 15 commits that no branch or
-reflog reaches. They total under 1 MiB. This needs the owner's confirmation and is
-not part of the migration.
+deletes about 130 other unreferenced objects, including 15 commits that no branch
+or reflog reaches. They total under 1 MiB. The count moves while agents use the
+repository, so list them again with `git fsck --unreachable` at a quiet moment
+before pruning. This needs the owner's confirmation and is not part of the
+migration.
 
 ## Phased migration
 
@@ -368,13 +409,13 @@ Each phase is its own pull request. The pipeline was idle when this was written;
 phases 2 and 3 follow the
 [process-control procedure](../data/poi-ingestion.md#process-control-and-maintenance).
 
-| Phase | Change                                                                                                                                                                                          | Check                                                                                                                                                                                 | Rollback                                                |
-| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| 0     | Owner answers decisions 1 to 4. Create the bucket, the lock rule on `sha256/` and an "Object Read & Write" token scoped to that bucket.                                                         | With the token: one test object uploads and downloads; an upload with a wrong SHA-256 is rejected; a second upload to the same key and a delete are both rejected.                    | Lift the lock rule and delete the bucket.               |
-| 1     | Add the script and the manifest. Upload every tracked file under `data/poi/` of 1,048,576 bytes or more: 47 files, 749,503,187 bytes at `51b6e81`. They stay tracked in Git.                    | Each manifest hash equals the hash of the tracked blob (`git cat-file blob HEAD:<path>`). `captures verify --remote --hash` passes, so every object was downloaded and re-hashed.     | Revert the pull request. Nothing depends on it yet.     |
-| 2     | Add the shared manifest check to the scan, import queue and run start. Give the tests listed above small committed fixtures.                                                                    | Unit tests for the guard with temporary folders. Every unit test and the CI workflow pass with the 47 files moved aside. One bounded smoke of 1 to 5 records with the files in place. | Revert the pull request.                                |
-| 3     | Cut over: untrack the 47 files, add the ignore block and the CI size check. Update `data/AGENTS.md`, which says to keep raw source files committed, and the scripts that write a large capture. | In the primary checkout: `captures fetch`, `captures verify`, refresh inventory, zero missing or changed files.                                                                       | Revert the commit. Git restores the files from history. |
-| 4     | Follow-ups: optional `captures fetch` in `scripts/agent-env.sh setup`, compression, the GeoNames reference data.                                                                                | Per change.                                                                                                                                                                           | Per change.                                             |
+| Phase | Change                                                                                                                                                                                                                | Check                                                                                                                                                                                                                                                                                                                                                                              | Rollback                                                |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| 0     | Owner answers decisions 1 to 4. Create the bucket, the lock rule on `sha256/` and an "Object Read & Write" token scoped to that bucket.                                                                               | With the token: one test object uploads and downloads; an upload with a wrong SHA-256 is rejected; a second upload to the same key and a delete are both rejected.                                                                                                                                                                                                                 | Lift the lock rule and delete the bucket.               |
+| 1     | Add the script and the manifest. Upload every tracked file under `data/poi/` of 1,048,576 bytes or more: 47 files, 749,503,187 bytes at `51b6e81`. They stay tracked in Git; the script does not touch the Git index. | Each manifest hash equals the hash of the tracked blob (`git cat-file blob HEAD:<path>`). `captures verify --remote --hash` passes, so every object was downloaded and re-hashed.                                                                                                                                                                                                  | Revert the pull request. Nothing depends on it yet.     |
+| 2     | Add the shared manifest check to the scan, import queue and run start. Change the tests listed above: small fixtures, and a skip for the two that need a whole capture.                                               | Unit tests for the guard with temporary folders. Every unit test and the CI workflow pass with the 47 files moved aside. One bounded smoke of 1 to 5 records with the files in place.                                                                                                                                                                                              | Revert the pull request.                                |
+| 3     | Cut over: untrack the 47 files with `git rm --cached` and add the CI size check. Update `data/AGENTS.md`, which says to keep raw source files committed, and the scripts that write a large capture.                  | Before merging, in the cutover branch's worktree: `captures verify --remote --hash` passes again; then, with the 47 files moved aside and an empty cache, `captures fetch` restores them, `captures verify` passes and the full-capture tests pass. After merging, in the primary checkout: `captures fetch`, `captures verify`, refresh inventory, zero missing or changed files. | Revert the commit. Git restores the files from history. |
+| 4     | Follow-ups: optional `captures fetch` in `scripts/agent-env.sh setup`, compression, the GeoNames reference data.                                                                                                      | Per change.                                                                                                                                                                                                                                                                                                                                                                        | Per change.                                             |
 
 Cautions for phase 3:
 
