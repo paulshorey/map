@@ -69,10 +69,29 @@ async function resolveCategoryId(
   );
 }
 
+/** A replacement that cannot insert every POI it was given must not delete anything. */
+function assertCompleteReplacement(pois: NewPoi[], failed: InsertFailure[]): void {
+  if (pois.length > 0 && failed.length === 0) return;
+  const shown = failed
+    .slice(0, 5)
+    .map((failure) => `[${failure.index}] "${failure.name}": ${failure.error}`)
+    .join("; ");
+  throw new Error(
+    `Refusing to replace manual POIs: ` +
+      (pois.length === 0
+        ? `there are no POIs to insert`
+        : `${failed.length} of ${pois.length} POIs cannot be inserted ` +
+          `(${shown}${failed.length > 5 ? "; ..." : ""})`) +
+      `. Nothing was deleted.`,
+  );
+}
+
 /**
  * Delete the POIs these direct-import tools created (`origin = 'manual'`), and nothing else.
- * The matcher may attach source records to a manual POI. Deleting such a POI would drop those
- * links, so the whole replacement is refused while any exist.
+ * The label alone is not proof: the pipeline can match records to a manual POI and rebuild it,
+ * and the migration that added `origin` marked every POI without an active match as manual.
+ * The whole replacement is therefore refused while any manual POI is matched, was built by
+ * the pipeline, or is part of a redirect.
  */
 async function deleteManualPois(
   client: PoolClient,
@@ -91,16 +110,19 @@ async function deleteManualPois(
        AND (EXISTS (SELECT 1 FROM research_canonical_memberships m
                     WHERE m.canonical_poi_id = p.id AND m.active)
          OR EXISTS (SELECT 1 FROM research_pois r WHERE r.canonical_poi_id = p.id)
-         OR EXISTS (SELECT 1 FROM canonical_poi_redirects d WHERE d.to_poi_id = p.id))
+         OR EXISTS (SELECT 1 FROM canonical_poi_builds b WHERE b.canonical_poi_id = p.id)
+         OR EXISTS (SELECT 1 FROM canonical_poi_redirects d
+                    WHERE p.id IN (d.from_poi_id, d.to_poi_id)))
      ORDER BY p.name
      LIMIT 5`,
   );
   if (linked.rows[0]) {
     const names = linked.rows.map((row) => `"${row.name}"`).join(", ");
     throw new Error(
-      `Refusing to replace manual POIs: ${linked.rows[0].total} of ${manual} have ingested source ` +
-        `records matched to them (${names}${linked.rows[0].total > linked.rows.length ? ", ..." : ""}). ` +
-        `Deleting them would drop those matches. Nothing was deleted. ` +
+      `Refusing to replace manual POIs: the ingestion pipeline has matched, built or redirected ` +
+        `${linked.rows[0].total} of the ${manual} ` +
+        `(${names}${linked.rows[0].total > linked.rows.length ? ", ..." : ""}). ` +
+        `Deleting them would delete pipeline output. Nothing was deleted. ` +
         `Import without replacing, or use a database the ingestion pipeline has not written to.`,
     );
   }
@@ -119,8 +141,9 @@ async function deleteManualPois(
  * this helper is for sample data and small curated imports.
  *
  * Categories are resolved before anything is written, and the batch is one transaction
- * under the canonical writer lock: a replacement is all-or-nothing, and a POI that fails is
- * rolled back on its own and reported in `failed`.
+ * under the canonical writer lock. Without `replaceManual`, a POI that fails is rolled back
+ * on its own and reported in `failed`. With it, the batch is all-or-nothing: any failure, or
+ * an empty batch, throws and leaves the existing POIs in place.
  */
 export async function insertPois(
   db: Pool,
@@ -144,8 +167,8 @@ export async function insertPois(
       ready.push({ index: i, poi, categoryId: category });
     else failed.push({ index: i, name: poi.name, error: category.message });
   }
-  if (!options.replaceManual && ready.length === 0)
-    return { inserted: 0, failed, deletedManual: 0 };
+  if (options.replaceManual) assertCompleteReplacement(pois, failed);
+  else if (ready.length === 0) return { inserted: 0, failed, deletedManual: 0 };
 
   let inserted = 0;
   let deletedManual = 0;
@@ -193,6 +216,7 @@ export async function insertPois(
         failed.push({ index, name: poi.name, error: (err as Error).message });
       }
     }
+    if (options.replaceManual) assertCompleteReplacement(pois, failed);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);

@@ -17,7 +17,7 @@
 #
 # Flags / env:
 #   --local-db / AGENT_ENV_LOCAL_DB=1   provision localhost PostgreSQL if needed
-#   --seed / AGENT_ENV_SEED=1           also seed sample map POIs (local DB only)
+#   --seed / AGENT_ENV_SEED=1           replace manual POIs with the sample set (local DB only)
 #   --skip-build / AGENT_ENV_SKIP_BUILD=1
 #   --with-ingestion                    start the local ingestion dashboard too
 #   --reset-llm-defaults                 explicitly clear saved model/thinking overrides

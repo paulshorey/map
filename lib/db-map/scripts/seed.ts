@@ -6,8 +6,9 @@
  *
  * It REPLACES every directly inserted POI (origin = 'manual': earlier seeds and KML/JSON
  * imports) with this sample set. POIs built by the ingestion pipeline are never deleted, and
- * the run is refused while ingested records are matched to a manual POI. It also refuses a
- * database that is not on this machine unless --allow-remote is passed.
+ * the run is refused, deleting nothing, while the pipeline has matched, built or redirected a
+ * manual POI, or if any sample POI cannot be inserted. It also refuses a database that is not
+ * on this machine unless --allow-remote is passed.
  */
 import { getDb } from '../lib/db/postgres.js';
 import { insertPois, type NewPoi } from '../sql/pois.js';
@@ -636,8 +637,12 @@ const FESTIVALS: NewPoi[] = [
 /** Only a database on this machine is a scratch database by default. */
 function isLocalDatabase(): boolean {
   try {
-    const host = new URL(process.env.DB_MAP_URL ?? "").hostname;
-    return ["localhost", "127.0.0.1", "[::1]", ""].includes(host);
+    const url = new URL(process.env.DB_MAP_URL ?? "");
+    // A `host` parameter overrides the URL's host when the driver connects.
+    return (
+      ["localhost", "127.0.0.1", "[::1]", ""].includes(url.hostname) &&
+      !url.searchParams.has("host")
+    );
   } catch {
     return false;
   }
@@ -655,10 +660,6 @@ async function seed() {
   const all: NewPoi[] = [...POIS, ...FESTIVALS];
   const result = await insertPois(db, all, { replaceManual: true });
 
-  if (result.failed.length > 0) {
-    console.warn(`${result.failed.length} POIs failed to insert:`);
-    for (const f of result.failed) console.warn(`  [${f.index}] ${f.name}: ${f.error}`);
-  }
   console.log(`Seeded ${result.inserted} sample POIs (${POIS.length} places + ${FESTIVALS.length} festivals), replacing ${result.deletedManual} manual POIs.`);
   await db.end();
 }

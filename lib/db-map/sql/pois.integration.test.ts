@@ -108,31 +108,69 @@ test("an unknown category or a failing row leaves no POI behind", { skip }, asyn
   assert.deepEqual(await names("manual"), [...before, "good"].sort());
 });
 
-test("replacement is refused, deleting nothing, while a source record is matched to a manual POI", { skip }, async () => {
-  await insertPois(pool, [poi("matched")], { log: () => {} });
-  const manual = (
-    await pool.query("SELECT id FROM canonical_pois WHERE name = $1", [`${tag} matched`])
-  ).rows[0].id as string;
+test("a replacement that cannot insert every POI deletes nothing", { skip }, async () => {
+  await insertPois(pool, [poi("kept")], { log: () => {} });
+  const before = await names("manual");
+  const refused = (batch: NewPoi[]) =>
+    insertPois(pool, batch, { replaceManual: true, log: () => {} });
+
+  await assert.rejects(
+    refused([poi("ok"), poi("unknown category", { category: `No Such Category ${tag}` })]),
+    /Refusing to replace manual POIs: 1 of 2 POIs cannot be inserted .*Unknown POI category.* Nothing was deleted/,
+  );
+  await assert.rejects(
+    refused([poi("ok"), poi("bad precision", { date_precision: "century" })]),
+    /Refusing to replace manual POIs: 1 of 2 POIs cannot be inserted .*bad precision/,
+  );
+  await assert.rejects(refused([]), /there are no POIs to insert/);
+  assert.deepEqual(await names("manual"), before);
+});
+
+test("replacement is refused, deleting nothing, while the pipeline has matched, built or redirected a manual POI", { skip }, async () => {
+  await insertPois(pool, [poi("touched"), poi("other")], { log: () => {} });
+  const id = async (name: string) =>
+    (await pool.query("SELECT id FROM canonical_pois WHERE name = $1", [`${tag} ${name}`]))
+      .rows[0].id as string;
+  const [touched, other] = [await id("touched"), await id("other")];
   const source = (
     await pool.query("INSERT INTO research_sources(slug, name) VALUES($1, $1) RETURNING id", [tag])
   ).rows[0].id;
-  const id = randomUUID();
-  await pool.query(
-    `INSERT INTO research_pois(id, source_id, source_record_id, name, name_normalized, raw,
-       category_slugs, is_poi, normalization_state, canonical_poi_id)
-     VALUES($1::uuid, $2, $1::text, $3, $3, '{}', ARRAY[]::text[], true, 'active', $4)`,
-    [id, source, `${tag} record`, manual],
-  );
+  const record = randomUUID();
   const before = await names("manual");
 
-  await assert.rejects(
-    insertPois(pool, [poi("never inserted")], { replaceManual: true, log: () => {} }),
-    /Refusing to replace manual POIs: 1 of \d+ have ingested source records matched to them/,
-  );
-  assert.deepEqual(await names("manual"), before);
+  // Each link is pipeline output that deleting the manual POI would cascade away or orphan.
+  const links: Array<[add: string, remove: string, params: unknown[]]> = [
+    [
+      `INSERT INTO research_pois(id, source_id, source_record_id, name, name_normalized, raw,
+         category_slugs, is_poi, normalization_state, canonical_poi_id)
+       VALUES($1::uuid, $2, $1::text, $3, $3, '{}', ARRAY[]::text[], true, 'active', $4)`,
+      "DELETE FROM research_pois WHERE canonical_poi_id = $1",
+      [record, source, `${tag} record`, touched],
+    ],
+    [
+      `INSERT INTO canonical_poi_builds(canonical_poi_id, input_hash, builder_version, status, fields)
+       VALUES($1, 'fixture', 'fixture', 'accepted', '{}')`,
+      "DELETE FROM canonical_poi_builds WHERE canonical_poi_id = $1",
+      [touched],
+    ],
+    [
+      "INSERT INTO canonical_poi_redirects(from_poi_id, to_poi_id, reason) VALUES($1, $2, 'fixture')",
+      "DELETE FROM canonical_poi_redirects WHERE from_poi_id = $1",
+      [touched, other],
+    ],
+  ];
+  for (const [add, remove, params] of links) {
+    await pool.query(add, params);
+    await assert.rejects(
+      insertPois(pool, [poi("never inserted")], { replaceManual: true, log: () => {} }),
+      /Refusing to replace manual POIs: the ingestion pipeline has matched, built or redirected \d+ of the \d+ .*Nothing was deleted/,
+      add,
+    );
+    assert.deepEqual(await names("manual"), before, add);
+    await pool.query(remove, [touched]);
+  }
 
-  await pool.query("DELETE FROM research_pois WHERE id = $1", [id]);
-  const retried = await insertPois(pool, [], { replaceManual: true, log: () => {} });
+  const retried = await insertPois(pool, [poi("after")], { replaceManual: true, log: () => {} });
   assert.ok(retried.deletedManual >= before.length);
-  assert.deepEqual(await names("manual"), []);
+  assert.deepEqual(await names("manual"), ["after"]);
 });

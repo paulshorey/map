@@ -169,7 +169,7 @@ Here's a prompt template you can give an AI agent:
 - **Coordinates**: If your source text doesn't include lat/lng, the AI can look them up by place name. Tell it to be precise (6 decimal places).
 - **Validation**: The import script validates every entry. If coordinates are missing or names are empty, those entries are skipped with a clear error message. Always use `--dry-run` first.
 - **Incremental imports**: By default, new POIs are _appended_ (no `--replace-manual`). You can safely import multiple batches without losing existing data.
-- **What `--replace-manual` deletes**: only POIs these direct tools inserted (`origin = 'manual'`): the sample seed and earlier KML/JSON imports. POIs built by the ingestion pipeline are never deleted. The import is refused, with nothing deleted, while ingested source records are matched to a manual POI, because deleting it would drop those matches. The deletion and the inserts are one transaction.
+- **What `--replace-manual` deletes**: only POIs these direct tools inserted (`origin = 'manual'`): the sample seed and earlier KML/JSON imports. POIs built by the ingestion pipeline are never deleted. The import is refused, with nothing deleted, while the pipeline has matched, built or redirected any manual POI, when the file has no POIs, or when any POI in it cannot be inserted (for example an unknown category). The deletion and the inserts are one transaction.
 - **Deduplication**: The import scripts do not deduplicate by name. If you import the same file twice, you'll get duplicate entries. Use `--replace-manual` to start over.
 
 ---
