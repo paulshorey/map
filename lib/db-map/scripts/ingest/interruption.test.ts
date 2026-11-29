@@ -244,6 +244,22 @@ test("a run that lost its heartbeat is never stored as a pause", async () => {
   assert.deepEqual(await finished("succeeded", "completed", lost), ["succeeded", "completed", null]);
   // With a healthy heartbeat a pause stays a pause.
   assert.deepEqual(await finished("paused", "pause_requested"), ["paused", "pause_requested", null]);
+
+  // An outcome that could not be stored is not reported as stored.
+  const lock = {
+    query: async (sql: string) => {
+      if (sql.includes("research_ingest_runs")) throw new Error("statement timeout");
+      return { rows: [] };
+    },
+    release: () => undefined,
+  } as unknown as PoolClient;
+  const ex = new Execution({} as Pool, randomUUID(), randomUUID(), lock);
+  try {
+    await assert.rejects(ex.finish("failed", "stage_error", stage), /statement timeout/);
+    assert.equal(await ex.finish("paused", "pause_requested"), undefined);
+  } finally {
+    await rm(ex.logPath, { force: true });
+  }
 });
 
 test("a managed stage refused while pausing leaves a paused attempt, not a failed one", async () => {
