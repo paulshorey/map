@@ -320,11 +320,13 @@ true today as well. Keep refreshing inventory from the primary checkout on `main
 At run start, the hash that passed the manifest check is the one passed on to
 create the run's file version, instead of hashing the path a second time.
 
-The bucket keeps every version that was ever added, and each run records the hash
-of the file it read. So any run made after the migration can be repeated from the
-same bytes. Versions that were replaced before the migration exist only in Git
-history. The scan's `git_commit` is recorded when Git is available and is not
-needed for this.
+The bucket keeps every version that was ever added, and a run of a manifest
+capture starts only when the file's hash is the manifest's. So a run of one of
+those captures, made after the migration, can be repeated from the same bytes.
+That does not extend to the smaller captures: a run reads whatever is on disk, and
+Git keeps only what was committed, as today. Versions that were replaced before the
+migration exist only in Git history. The scan's `git_commit` is recorded when Git
+is available and is not needed for this.
 
 ### Tests and CI
 
