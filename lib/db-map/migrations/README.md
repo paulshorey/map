@@ -17,7 +17,8 @@ multi-statement query in an implicit transaction, where `CONCURRENTLY` is reject
   [process control](../../../data/poi-ingestion.md#process-control-and-maintenance): enter
   maintenance, wait for workers to stop, then migrate. `MIGRATE_ALLOW_ACTIVE_INGEST=1`
   overrides this for a change no worker can see. The check runs once, before the first file,
-  and does not hold workers out: maintenance is what stops one from starting mid-migration.
+  and does not keep a worker from starting afterwards; maintenance does that. A deploy runs
+  without maintenance, so a worker started during those seconds can see the change.
 - **Bounded waits for table locks.** A transactional file gives up after 15 seconds
   (`MIGRATE_TABLE_LOCK_TIMEOUT_MS`) when another session holds a table it needs, and is
   rolled back. Otherwise the waiting `ALTER TABLE` would queue every later query on that
@@ -30,14 +31,17 @@ The run lock is a session lock, so `DB_MAP_URL` must be a direct connection, not
 transaction-mode pooler.
 
 A `-- cursor:no-transaction` file and its history row are two separate commits. If the run
-dies between them, or the statement fails partway, the file is still pending: check for an
-invalid index (`SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid`) and drop it
-before running again.
+stops between them, or the statement fails partway, the file is still pending and the next
+run sends it again. First drop the index that file names, whether it was left invalid or
+was fully built (`DROP INDEX CONCURRENTLY IF EXISTS <name>`), so the file can run from the
+start.
 
 ## Deploys
 
-Railway runs `db:migrate:deploy` before each deployment starts (`.railway/railway.ts`). It
-migrates only in the Railway environments named `dev` and `production`
+Where the pre-deploy command has been applied, Railway runs `db:migrate:deploy` before each
+deployment starts (`.railway/railway.ts`). The
+[Railway runbook](../../../.railway/README.md#live-service-contract) records which
+environments have it. It migrates only in the Railway environments named `dev` and `production`
 (`RAILWAY_ENVIRONMENT_NAME`). Pull-request previews are separate environments named like
 `map-pr-113` that share the dev database; they skip it, so opening a pull request never
 applies an unmerged migration. A service with no `DB_MAP_URL` skips it too. Each skip logs

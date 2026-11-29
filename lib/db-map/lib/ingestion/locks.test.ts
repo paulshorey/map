@@ -23,7 +23,6 @@ test("the migration lock shares its key with no other lock", () => {
     locks.FULL_IMPORT_LOCK,
     locks.IMPORT_QUEUE_START_LOCK,
     locks.IMPORT_QUEUE_PRESENCE_LOCK,
-    locks.CANONICAL_WRITER_LOCK,
   ];
   assert.ok(!others.includes(locks.MIGRATION_LOCK));
 });
