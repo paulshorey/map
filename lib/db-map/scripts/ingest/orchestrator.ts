@@ -1729,17 +1729,16 @@ export async function runOrchestration(
     }
     // An abort is different: the run fails for whatever aborted it, even when the error
     // that surfaced is only a call the abort caused to be refused.
-    const failure =
-      abort.aborted && pausesRun(error) ? (abort.reason ?? error) : error;
+    if (abort.aborted && pausesRun(error)) error = abort.reason ?? error;
     finalStatus = "failed";
-    const code = (failure as { code?: string })?.code;
+    const code = (error as { code?: string })?.code;
     // Deliberate stops keep their own name so status and the queue can tell them apart.
     reason =
       code === "provider_recovery_exhausted" || code === "systemic_unlocated"
         ? code
         : "stage_error";
-    await ex.finish("failed", reason, failure);
-    throw failure;
+    await ex.finish("failed", reason, error);
+    throw error;
   } finally {
     // Capture provenance can change without a rebuild (a reused observation repointed during
     // extraction), so every exit refreshes the review flags of the canonicals this run touched.
