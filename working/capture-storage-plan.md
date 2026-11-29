@@ -339,9 +339,11 @@ Today a run cannot resume once its capture has been refreshed, because the old
 bytes are gone from the working tree. With the bucket they are not:
 
 1. `captures fetch --version <sha256> <path>` places the recorded version.
-2. `ingest:run --resume <run id> --unlimited` resumes the run with its checkpoints.
-   Resume it directly: the import queue also requires the manifest's hash and
-   would stop on the older version.
+2. `ingest:supervise start -- --resume <run id> --unlimited` resumes the run with
+   its checkpoints, as the
+   [agent operations guide](../data/ingestion-agents.md) describes. Resume it
+   directly: the import queue also requires the manifest's hash and would stop on
+   the older version.
 3. `captures fetch --replace <path>` puts the current version back.
 
 While the old version is in place the path shows as changed and scans stop, which
