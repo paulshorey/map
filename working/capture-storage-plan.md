@@ -242,8 +242,10 @@ Details an implementer needs:
 - **Snapshot first.** `add` copies the file into the cache, then hashes and uploads
   that copy and nothing else. The key, the `Content-MD5` and the uploaded bytes
   therefore all come from the same bytes even if the file in the worktree changes
-  meanwhile. This matters because a wrong object under a locked key cannot be
-  replaced.
+  afterwards. It reads the file's size and modified time before and after the copy
+  and stops if either changed, as the inventory scan does, so a capture that is
+  still being written is not uploaded half-finished. This matters because a wrong
+  object under a locked key cannot be replaced.
 - **Upload.** One `PutObject` per file with `Content-MD5` and `If-None-Match: *`.
   R2 lists both as supported on `PutObject`
   ([S3 compatibility](https://developers.cloudflare.com/r2/api/s3/api/)), so R2
@@ -273,13 +275,15 @@ Details an implementer needs:
 - **The Git index.** The script never stages, unstages or untracks anything. Before
   the cutover the 47 files stay tracked. After it, a tracked capture that grows past
   1 MiB needs `captures add <path>` and then `git rm --cached <path>`; `add` prints
-  that command when the path is tracked, and CI fails if it is skipped because
-  Git still tracks a manifest path. A capture that shrinks below 1 MiB stays in the manifest.
+  that command when the path is tracked, and CI fails if it is skipped because Git
+  still tracks a manifest path. A capture that shrinks below 1 MiB stays in the
+  manifest.
 - **A capture a run is reading.** `add`, `fetch --replace` and `fetch --version`
-  change the bytes at a path. A run hashes the file when it starts and opens it again to extract, so a
-  swap in between would let it record one version and read another. Treat these
-  commands as a change to an in-use source: run them only when no import of that
-  file is running, as the process-control procedure already requires.
+  change the bytes at a path. A run hashes the file when it starts and opens it
+  again to extract, so a swap in between would let it record one version and read
+  another. Treat these commands as a change to an in-use source: run them only when
+  no import of that file is running, as the process-control procedure already
+  requires.
 
 Configuration comes from the shell, never from `.env`:
 `CAPTURES_S3_ENDPOINT`, `CAPTURES_S3_BUCKET`, `CAPTURES_S3_ACCESS_KEY_ID` and
@@ -296,9 +300,9 @@ that is not in the bucket.
 `POI_CAPTURE_CACHE`) and places it in the worktree as a copy-on-write clone
 (Node's `COPYFILE_FICLONE`). Cached objects are read-only; the copy placed in the
 worktree is made writable, because scripts such as
-`scripts/ridb-facility-addresses.py` rewrite a capture in place. On the Mac, where APFS
-supports clones and the worktrees live, a second worktree then costs almost no
-disk. Only a worktree that runs ingestion or needs a capture for a test has to
+`scripts/ridb-facility-addresses.py` rewrite a capture in place. On the Mac, where
+APFS supports clones and the worktrees live, a second worktree then costs almost
+no disk. Only a worktree that runs ingestion or needs a capture for a test has to
 fetch at all.
 
 On a filesystem without clones, which includes ext4 on most Linux hosts, the same
@@ -323,9 +327,10 @@ shared helper, placed beside `hashSourceFile` in
 
 "The manifest and the disk disagree" means any of: a manifest file is absent, a
 manifest file has a different hash, or there is an extra file as defined under
-[What stays in Git](#what-stays-in-git). The error names the files and the command to run
-(`captures fetch`, `captures fetch --replace` or `captures add`). The failed scan
-is still recorded in `research_ingest_inventory_scans`, as scan failures are today.
+[What stays in Git](#what-stays-in-git). The error names the files and the command
+to run (`captures fetch`, `captures fetch --replace` or `captures add`). The failed
+scan is still recorded in `research_ingest_inventory_scans`, as scan failures are
+today.
 
 The scan guard matters most. The inventory is shared: without the guard, a refresh
 from a worktree that has not fetched would mark the 47 captures missing for
@@ -344,9 +349,9 @@ create the run's file version, instead of hashing the path a second time.
 A resume is checked against the hash its run recorded, not against the manifest.
 Today a run cannot resume once its capture has been refreshed, because the old
 bytes are gone from the working tree. With the bucket they are not. Both swaps
-below change an in-use source, so each is done under the
-[process-control procedure](../data/poi-ingestion.md#process-control-and-maintenance),
-with no worker running:
+below change an in-use source, so each is done under the [process-control
+procedure](../data/poi-ingestion.md#process-control-and-maintenance), with no
+worker running:
 
 1. `captures fetch --version <sha256> <path>` places the recorded version.
 2. `ingest:supervise start -- --resume <run id> --unlimited` resumes the run with
@@ -362,13 +367,15 @@ with no worker running:
 While the old version is in place the path shows as changed and scans stop, which
 is the intended signal.
 
-The bucket keeps every version that was ever added, and a run of a manifest
-capture starts only when the file's hash is the manifest's. So a run of one of
-those captures, made after the migration, can be repeated from the same bytes.
-That does not extend to the smaller captures: a run reads whatever is on disk, and
-Git keeps only what was committed, as today. Versions that were replaced before the
-migration exist only in Git history. The scan's `git_commit` is recorded when Git
-is available and is not needed for this.
+The bucket keeps every version that was ever added, and a run of a manifest capture
+starts only when the file's hash is the manifest's. So a run of one of those
+captures, made after the migration, can be repeated from the same bytes. That does
+not extend to the smaller captures: a run reads whatever is on disk, and Git keeps
+only what was committed, as today. Versions that were replaced before the migration
+exist only in Git history, which this plan leaves intact: a run that recorded one
+of those is resumed by restoring the file from history, as it would be today, and
+`fetch --version` cannot supply it. The scan's `git_commit` is recorded when Git is
+available and is not needed for this.
 
 ### Tests and CI
 
@@ -428,10 +435,11 @@ checkout with none of the 47 files.
 ## Git history
 
 Leave it. Captures of 1 MiB or more, past and present, take 106 MiB of the 146 MiB
-of packed history on `main`, so removing them would save at most that much of a
-151 MB repository. It would also change every commit ID. That breaks open pull requests and worktrees, the commit IDs
-stored in `research_ingest_inventory_scans.git_commit`, and links in merged pull
-requests. Old captures staying in history is also a free backup of today's files.
+of packed history on `main`, so removing them would save at most that much of a 151
+MB repository. It would also change every commit ID. That breaks open pull requests
+and worktrees, the commit IDs stored in
+`research_ingest_inventory_scans.git_commit`, and links in merged pull requests.
+Old captures staying in history is also a free backup of today's files.
 
 Rewrite only if a source owner asks for removal or the published captures become a
 licensing problem. That is a separate decision with its own plan.
@@ -456,14 +464,15 @@ migration.
 
 The table assumes the recommended answers: R2, size alone, a private bucket and a
 1 MiB threshold. A different threshold or a source rule changes which files phases
-1 and 3 handle, so the list is recomputed from the approved rule before phase 1. Another
+1 to 3 handle, including which tests need a fixture, so the list is recomputed
+from the approved rule before phase 1. Another
 S3-compatible provider changes phase 0 and how objects are protected from deletion.
 Git LFS is a different migration, with tracked pointer files instead of a script
 and a manifest, and would need its own plan.
 
 Each phase is its own pull request. The pipeline was idle when this was written;
-phases 2 and 3 follow the
-[process-control procedure](../data/poi-ingestion.md#process-control-and-maintenance).
+phases 2 and 3 follow the [process-control
+procedure](../data/poi-ingestion.md#process-control-and-maintenance).
 
 | Phase | Change                                                                                                                                                                                                                | Check                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Rollback                                                |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
@@ -503,8 +512,9 @@ These were open questions in the first draft and are now answered:
 ## Not verified
 
 - R2 behaviour on the real account: that a wrong `Content-MD5` is rejected, whether
-  `ChecksumSHA256` is accepted on `PutObject`, and that the lock rule rejects deletes
-  and overwrites made through the S3 API. All three are phase 0 checks. Cloudflare's documentation does not say whether lock rules cost anything.
+  `ChecksumSHA256` is accepted on `PutObject`, and that the lock rule rejects
+  deletes and overwrites made through the S3 API. All three are phase 0 checks.
+  Cloudflare's documentation does not say whether lock rules cost anything.
 - Whether the Cloudflare account already has R2 enabled.
 - Railway's free allowance. Its billing page gives the free plan 10 GB-months
   against the plan's $1 credit and describes no allowance on paid plans. Its
