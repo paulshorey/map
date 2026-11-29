@@ -4,6 +4,7 @@
  */
 import { ingestConfig } from "../config.js";
 import { currentAttempt } from "../execution.js";
+import { providerGuard } from "../provider-guard.js";
 import { LlmError, retryAfterMs } from "./llm.js";
 import { beginProviderCall, endProviderCall } from "../provider-telemetry.js";
 
@@ -41,6 +42,7 @@ export async function embedTexts(
   let res: Response;
   let responseHeaders: Headers | undefined, responseStatus: number | undefined;
   try {
+    const ticket = providerGuard.admit("jina", { model, dim, texts });
     try {
       res = await fetch(BASE_URL, {
         method: "POST",
@@ -133,6 +135,7 @@ export async function embedTexts(
       }
     }
 
+    ticket.answered();
     await endProviderCall(call, {
       latencyMs: Date.now() - started,
       status: res.status,

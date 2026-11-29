@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Pool } from "pg";
 import { runRecordScheduler, recordFailure } from "./record-scheduler.js";
+import { ProviderRunawayError } from "./provider-guard.js";
 import { Execution } from "./execution.js";
 import { RECORD_STAGES, type TaskClaim } from "../../sql/ingestion-tasks.js";
 import { LlmError } from "./providers/llm.js";
@@ -244,6 +245,31 @@ test("repeated record failures trip a systemic circuit breaker before draining a
   assert.ok(
     f.tasks.filter((t) => t.stage === "normalize" && t.state === "pending")
       .length > 0,
+  );
+});
+
+test("a provider runaway guard stop ends the run under its own stop reason, with nothing quarantined", async () => {
+  const f = fixture(Array.from({ length: 30 }, (_, i) => `record-${i}`));
+  const stop = new ProviderRunawayError("fireworks", "no_new_results", 200, 200);
+  await assert.rejects(
+    runRecordScheduler({
+      ...f,
+      run: "run",
+      shadow: false,
+      concurrency: 4,
+      finiteBudget: false,
+      execute: async () => {
+        throw stop;
+      },
+    }),
+    (error) => error === stop,
+  );
+  assert.equal(f.ex.stopped, true);
+  assert.equal(f.ex.stopReason, "provider_runaway_guard");
+  assert.ok(
+    f.tasks.filter((t) => t.stage === "normalize" && t.state === "pending")
+      .length > 0,
+    "the rest of the file is left for the resume",
   );
 });
 

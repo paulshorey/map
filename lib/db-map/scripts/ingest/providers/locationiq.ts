@@ -7,6 +7,7 @@ import { textValue, type ReverseLocation } from "../location.js";
 import { ingestConfig } from "../config.js";
 import { LlmError, retryAfterMs } from "./llm.js";
 import { currentAttempt } from "../execution.js";
+import { providerGuard } from "../provider-guard.js";
 import {
   deriveForwardPrecision,
   type PrecisionEvidence,
@@ -107,6 +108,7 @@ export async function geocode(
       });
     nextStart = Date.now() + 1000;
     started = Date.now();
+    const ticket = providerGuard.admit(PROVIDER, { query, countryCode });
     const release = await reserveProviderRequest(PROVIDER);
     let res: Response;
     try {
@@ -186,6 +188,8 @@ export async function geocode(
         };
       }
     }
+    // A definitive "no match" is an answer too.
+    ticket.answered();
     await endProviderCall(call, {
       queueMs: started - queued,
       latencyMs: Date.now() - started,

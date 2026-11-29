@@ -7,6 +7,7 @@ import { buildDeterministicFacts } from "./deterministic.js";
 import { evidenceValue } from "./attributes.js";
 import { ingestConfig, readLlmConfig } from "../config.js";
 import { LlmError } from "../providers/llm.js";
+import { providerGuard } from "../provider-guard.js";
 import { recordFailure } from "../record-scheduler.js";
 
 const originalFetch = globalThis.fetch,
@@ -46,6 +47,8 @@ const row = {
 let requests: Record<string, unknown>[],
   queries: { sql: string; args: unknown[] }[];
 beforeEach(() => {
+  // Fixtures repeat identical requests; each test starts with fresh runaway-guard counters.
+  providerGuard.reset();
   Object.assign(ingestConfig.llm, readLlmConfig({}));
   process.env.FIREWORKS_API_KEY = "fixture";
   requests = [];

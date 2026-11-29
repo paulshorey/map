@@ -151,7 +151,7 @@ Inspect the printed source. Wrapper/nested formats need extractor configuration.
 | `--shadow`                                 | Evaluate normalization without activating its output; pause after normalization. Original shadow option persists on resume.                                                                                                                      |
 | `--no-llm`                                 | Deterministic normalization, matching and descriptions. Does not disable geocoder or embedding calls. Degraded output does not validate the LLM path.                                                                                            |
 | `--max-llm-requests N`, `--max-cost-usd N` | Normalization budgets per execution, checked between records. Cached/deterministic results remain usable at zero budget. Repair/fallback within a record may exceed the threshold. Not a hard monetary cap and not a budget for matching/fusion. |
-| `--unlimited`                              | Removes request, cost and geocoder caps, including inherited caps on a resume. Cannot be combined with finite provider limits. Does not change the pinned file/record cohort.                                                                    |
+| `--unlimited`                              | Removes request, cost and geocoder caps, including inherited caps on a resume. Cannot be combined with finite provider limits. Does not change the pinned file/record cohort. The [provider runaway guard](#provider-runaway-guard) still applies. |
 | `--geocode-limit N`                        | Optional geocoder-call cap per managed execution; cache hits do not consume it. Managed runs have no default cap. Standalone `ingest:geocode` retains its 4500-call default. No shared daily-quota enforcement.                                  |
 | `--consolidate`                            | Explicit global canonical sweep, with audited pair adjudications and merge groups. Incompatible with limited/record runs. Usually a manually launched long job; agents may operate it when required by the task.                                 |
 
@@ -1130,6 +1130,39 @@ in the same transaction:
 stop the run with `systemic_unlocated`: that many is a sign of a broken source mapping or
 geocoder, not of unlucky records. To bring a dropped record back, fix its capture or the
 lookup and import the file again as a new run.
+
+## Provider runaway guard
+
+Full imports run without a spending allowance, so a loop, a retry storm or a broken cache
+could otherwise keep paying for requests that achieve nothing. The guard
+([`provider-guard.ts`](../lib/db-map/scripts/ingest/provider-guard.ts)) sits in the three
+provider adapters (Fireworks, Jina, LocationIQ), immediately before every HTTP request, in
+managed runs and standalone stage commands alike. A healthy import of any size never reaches
+it. It keeps its counts in memory, per process:
+
+| Rule | Stops the process when | Default | Variable (`0` disables) |
+| --- | --- | --- | --- |
+| `no_new_results` | this many requests in a row to one provider produced no answer the process did not already have | 200 | `INGEST_PROVIDER_GUARD_NO_NEW_RESULTS` |
+| `repeated_request` | the identical request has already been answered this many times | 5 | `INGEST_PROVIDER_GUARD_REPEATED_REQUEST` |
+| `record_requests` | one record-stage attempt of a managed run has sent this many requests | 100 | `INGEST_PROVIDER_GUARD_RECORD_REQUESTS` |
+
+The `no_new_results` count resets to zero every time a provider returns an answer that is new
+to the process (a geocoder "no match" counts), so it only grows while nothing is working.
+Bounded managed recovery sends at most six requests per record during an outage, which stays
+far below the default.
+
+A trip throws `ProviderRunawayError` before the request is sent; nothing is charged for it. It
+is not retried, not treated as a provider outage and not quarantined as a record failure. A
+managed run stops with stop reason `provider_runaway_guard`, the remaining records stay pending,
+and the import queue reports `needs_attention` without resuming by itself. Diagnose why
+requests repeated or failed (`ingest:status`, the provider-call history, the journal) before
+resuming: a resumed or restarted process starts counting from zero, so resuming without a fix
+spends the same requests again. Raise a limit only for a workload that legitimately repeats
+requests, and say why.
+
+Standalone `ingest:geocode` and `ingest:embed` also reject unknown or valueless flags, as
+`ingest:normalize`, `ingest:match` and `ingest:run` already did: a mistyped `--limit` stops the
+command instead of running with the defaults.
 
 ## Daily geocoding quota
 

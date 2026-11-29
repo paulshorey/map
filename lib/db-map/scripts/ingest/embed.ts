@@ -49,7 +49,8 @@ interface EmbedRow {
   category_slugs: string[] | null;
 }
 
-function parseArgs(argv: string[]): CliOptions {
+/** Exported for tests. */
+export function parseArgs(argv: string[]): CliOptions {
   let source: string | undefined;
   let limit: number | undefined;
   let batchSize = ingestConfig.embed.batchSize;
@@ -58,12 +59,18 @@ function parseArgs(argv: string[]): CliOptions {
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const value = () => {
+      const next = argv[++i];
+      if (!next || next.startsWith("--")) throw new Error(`Missing value for ${a}`);
+      return next;
+    };
     if (a === "--dry-run") dryRun = true;
-    else if (a === "--source" && argv[i + 1]) source = argv[++i];
-    else if (a === "--limit" && argv[i + 1]) limit = Number(argv[++i]);
-    else if (a === "--batch-size" && argv[i + 1]) batchSize = Number(argv[++i]);
-    else if (a === "--throttle-ms" && argv[i + 1])
-      throttleMs = Number(argv[++i]);
+    else if (a === "--source") source = value();
+    else if (a === "--limit") limit = Number(value());
+    else if (a === "--batch-size") batchSize = Number(value());
+    else if (a === "--throttle-ms") throttleMs = Number(value());
+    // A mistyped flag must not fall back to the defaults and embed every pending record.
+    else throw new Error(`Unknown argument: ${a}`);
   }
 
   for (const [name, val] of [
