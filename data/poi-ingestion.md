@@ -638,7 +638,8 @@ a failure elsewhere) or when the execution aborts while the record is in flight.
   only when the run is stored as `paused`; a worker that had to be killed, or whose run
   cannot be read, is `needs_attention`.
 - A run that lost its heartbeat for good ends `failed` with reason `heartbeat_failed`, also
-  when the stage that was running only saw the stop and returned as if paused.
+  when the stage that was running only saw the stop and returned as if paused. Another
+  failure that ended the run first keeps its own reason.
 
 One failed heartbeat statement (a 10 s statement timeout on a busy database) is retried at
 the next beat; a second in a row, or any connection error, still ends the run.

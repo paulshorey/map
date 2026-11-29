@@ -205,8 +205,12 @@ test("a run that lost its heartbeat is never stored as a pause", async () => {
     const ex = new Execution({} as Pool, randomUUID(), randomUUID(), lock);
     try {
       if (heartbeat) (ex as unknown as { heartbeatError: unknown }).heartbeatError = heartbeat;
-      await ex.finish(status, reason, error);
-      // The run row: [id, status, stop_reason, fatal_error].
+      const stored = await ex.finish(status, reason, error);
+      // The run row: [id, status, stop_reason, fatal_error]. The caller is told the same.
+      assert.deepEqual(stored, { status: writes[1]![1], reason: writes[1]![2] });
+      // A second call (the orchestrator's `finally` after its catch) reports the same.
+      assert.deepEqual(await ex.finish("paused", "pause_requested"), stored);
+      assert.equal(writes.length, 2);
       return writes[1]!.slice(1);
     } finally {
       await rm(ex.logPath, { force: true });
@@ -220,6 +224,12 @@ test("a run that lost its heartbeat is never stored as a pause", async () => {
     lost.message,
   ]);
   assert.deepEqual(await finished("waiting_budget", "provider_daily_quota", lost), [
+    "failed",
+    "heartbeat_failed",
+    lost.message,
+  ]);
+  // The same loss surfacing as a thrown error is stored under the same reason.
+  assert.deepEqual(await finished("failed", "stage_error", lost, lost), [
     "failed",
     "heartbeat_failed",
     lost.message,

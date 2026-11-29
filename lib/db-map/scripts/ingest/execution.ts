@@ -173,6 +173,7 @@ export class Execution {
   private signals = 0;
   private completed = new Map<string, Map<string, AttemptResult>>();
   private closed = false;
+  private outcome?: { status: string; reason: string };
   readonly logPath: string;
   private onSignal = (signal: string) => {
     this.journal("signal", { signal });
@@ -588,19 +589,31 @@ export class Execution {
       throw error;
     }
   }
+  /**
+   * Stores the terminal status once and returns what was stored, which differs from what
+   * was asked when the heartbeat had failed. A later call changes nothing and returns the
+   * same outcome.
+   */
   async finish(status: string, reason: string, error?: unknown) {
-    if (this.closed) return;
+    if (this.closed) return this.outcome;
     this.closed = true;
     clearInterval(this.timer);
     await this.pulse;
     // A heartbeat that failed for good aborted the execution. A stage can see only the stop
     // flag and return as if it had been paused; the run did not pause, it lost its
-    // heartbeat, and must not be stored as a resumable pause. Finished work stays finished.
-    if (this.heartbeatError && !error && status !== "succeeded") {
+    // heartbeat, and must not be stored as a resumable pause. However the loss surfaced, it
+    // is stored under one reason. Another failure keeps its own cause; finished work stays
+    // finished.
+    if (
+      this.heartbeatError &&
+      status !== "succeeded" &&
+      (!error || error === this.heartbeatError)
+    ) {
       status = "failed";
       reason = "heartbeat_failed";
       error = this.heartbeatError;
     }
+    this.outcome = { status, reason };
     this.journal("execution_finished", {
       status,
       reason,
@@ -638,5 +651,6 @@ export class Execution {
       // Destroying the connection releases all its session locks even after an error.
       this.lock.release(true);
     }
+    return this.outcome;
   }
 }

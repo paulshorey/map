@@ -3,6 +3,7 @@ import { afterEach, test } from "node:test";
 import { geocode } from "./providers/locationiq.js";
 import { withAttemptContext, errorDetails } from "./execution.js";
 import { isTransientProviderError } from "./provider-recovery.js";
+import { interruption } from "./interruption.js";
 
 const originalFetch = globalThis.fetch;
 const originalKey = process.env.LOCATIONIQ_API_KEY;
@@ -122,6 +123,33 @@ test("provider error plus terminal DB failure retains both errors without repeat
   );
   assert.equal(requests, 1);
   assert.equal(f.writes.length, 3);
+});
+
+test("a refused call whose result row cannot be written is still a refusal, not a database failure", async () => {
+  // Find the result write of a refused call, then fail exactly that write.
+  const probe = fixture();
+  probe.ctx.execution.stopped = true;
+  await assert.rejects(withAttemptContext(probe.ctx, () => geocode("fixture query")));
+  const resultWrite = probe.writes.findIndex((w) => /SET status=\$2,finished_at/.test(w.sql)) + 1;
+  assert.ok(resultWrite > 0);
+  const f = fixture(resultWrite);
+  f.ctx.execution.stopped = true;
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests++;
+    return response();
+  };
+  await assert.rejects(
+    withAttemptContext(f.ctx, () => geocode("fixture query")),
+    (error: any) => {
+      assert.notEqual(error, f.failure);
+      assert.equal(interruption(error), "stopped");
+      return true;
+    },
+  );
+  assert.equal(requests, 0);
+  // The database error is kept in the private lifecycle journal.
+  assert.equal(f.lifecycle.at(-1).phase, "result_recording_failed");
 });
 
 test("database cancellation during forward HTTP preserves the scheduler error and never becomes a geocoder miss", async () => {
