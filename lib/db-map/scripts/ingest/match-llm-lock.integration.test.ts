@@ -306,6 +306,9 @@ test(
     const other = new pg.Client({ connectionString: connection });
     await matcher.connect();
     await other.connect();
+    // Covers the session-level acquisitions too; a lock never granted fails the test.
+    await matcher.query("SET lock_timeout = '30s'");
+    await other.query("SET lock_timeout = '30s'");
     const [matcherPid, otherPid] = [await backendPid(matcher), await backendPid(other)];
     const writerLock = (client: pg.Client) =>
       client.query("SELECT pg_advisory_xact_lock($1::bigint)", [CANONICAL_WRITER_LOCK]);
@@ -473,5 +476,15 @@ test("recluster, consolidation and orphan GC take the canonical writer lock befo
     ),
     lost,
   );
-  assert.equal(destroyed, false, "the release that followed succeeded, so the session holds nothing");
+  assert.deepEqual(
+    statements,
+    [
+      "SELECT pg_try_advisory_lock($1, $2) AS locked",
+      "SELECT pg_advisory_lock($1::bigint)",
+      "SELECT pg_advisory_unlock($1::bigint)",
+      "SELECT pg_advisory_unlock($1, $2)",
+    ],
+    "the writer lock is released even though its acquisition failed",
+  );
+  assert.equal(destroyed, false, "that release succeeded, so the session holds nothing");
 });
