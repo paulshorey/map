@@ -10,11 +10,32 @@ export interface ProcessOptions {
   timeoutMs: number | null;
   graceMs: number;
   healthIntervalMs: number;
+  /**
+   * How soon an unhealthy probe is repeated. One unhealthy probe never stops the worker: a
+   * failed query, a heartbeat observed just after the machine woke, or an execution seen in
+   * the moment it finished all look unhealthy once. Defaults to one minute.
+   */
+  healthRetryMs?: number;
   health: () => Promise<string | undefined>;
+  /** Told about every unhealthy probe, including the first one that only schedules a recheck. */
+  onHealthProblem?: (problem: HealthProblem) => Promise<void> | void;
   onStart: (pid: number) => Promise<void>;
   onMessage: (message: unknown) => Promise<void>;
   registerStop: (stop: (reason: string) => void) => () => void;
 }
+
+export interface HealthProblem {
+  /** The probe's diagnosis, or `health_probe_failed` when the probe itself threw. */
+  reason: string;
+  /** The probe's own error message when it threw. */
+  error?: string;
+  /** Unhealthy probes in a row, this one included. The worker is stopped at two. */
+  consecutive: number;
+  stopped: boolean;
+}
+
+/** Unhealthy probes in a row that stop the worker. */
+export const HEALTH_FAILURES_TO_STOP = 2;
 
 /** Owns only the group created by this live ChildProcess, never a persisted PID. */
 export async function superviseProcess(opts: ProcessOptions) {
@@ -94,19 +115,46 @@ export async function superviseProcess(opts: ProcessOptions) {
     opts.timeoutMs === null
       ? undefined
       : setTimeout(() => stop("wall_clock_limit"), opts.timeoutMs);
+  const healthRetryMs = Math.min(
+    opts.healthRetryMs ?? 60_000,
+    opts.healthIntervalMs,
+  );
+  let unhealthy = 0;
   const tick = async () => {
     if (exited) return;
+    let problem: string | undefined, error: string | undefined;
     try {
       healthChecks++;
-      const problem = await opts.health();
-      if (problem) stop(problem);
-    } catch {
-      stop("health_probe_failed");
+      problem = await opts.health();
+    } catch (failure) {
+      problem = "health_probe_failed";
+      error = failure instanceof Error ? failure.message : String(failure);
     }
-    if (!exited)
-      healthTimer = setTimeout(() => {
-        healthWork = tick();
-      }, opts.healthIntervalMs);
+    // The worker may have exited while the probe ran; its exit is then the result.
+    if (exited) return;
+    if (problem) {
+      unhealthy++;
+      const stopping = unhealthy >= HEALTH_FAILURES_TO_STOP;
+      // Reporting is best effort: a journal that cannot be written must not decide health.
+      try {
+        await opts.onHealthProblem?.({
+          reason: problem,
+          error,
+          consecutive: unhealthy,
+          stopped: stopping,
+        });
+      } catch {
+        /* The probe result stands without its journal entry. */
+      }
+      if (stopping) stop(problem);
+    } else unhealthy = 0;
+    if (!exited && !reason)
+      healthTimer = setTimeout(
+        () => {
+          healthWork = tick();
+        },
+        unhealthy ? healthRetryMs : opts.healthIntervalMs,
+      );
   };
   healthTimer = setTimeout(() => {
     healthWork = tick();

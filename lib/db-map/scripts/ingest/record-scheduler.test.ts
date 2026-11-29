@@ -415,3 +415,70 @@ test("operator exclusions may leave dependent tasks pending without a false stal
   });
   assert.equal(result.paused, false);
 });
+test("a record refused while the run pauses waits for the resume; it is not failed or quarantined", async () => {
+  const f = fixture(["first", "second"]);
+  const result = await runRecordScheduler({
+    ...f,
+    run: "run",
+    shadow: false,
+    concurrency: 4,
+    finiteBudget: false,
+    execute: async () => {
+      // The pause arrives while both records wait for provider admission. The refusal's
+      // message would otherwise look like a record validation failure.
+      f.ex.stopped = true;
+      f.ex.stopReason = "pause_requested";
+      throw Object.assign(new Error("validation never ran: admission stopped"), {
+        code: "ingest_paused",
+      });
+    },
+  });
+  assert.equal(result.paused, true);
+  assert.equal(result.partial, false);
+  assert.equal(f.ex.stopReason, "pause_requested");
+  assert.deepEqual(
+    f.tasks.filter((t) => t.stage === "normalize").map((t) => t.state),
+    ["paused", "paused"],
+  );
+  assert.ok(!f.tasks.some((t) => t.state === "quarantined"));
+});
+test("records cut short by an abort are paused; the run fails once, for the abort's cause", async () => {
+  const f = fixture(["one", "two", "three"]);
+  const cause = Object.assign(new Error("fixture lock connection lost"), {
+    code: "source_lock_lost",
+  });
+  let started = 0;
+  await assert.rejects(
+    runRecordScheduler({
+      ...f,
+      run: "run",
+      shadow: false,
+      concurrency: 4,
+      finiteBudget: false,
+      execute: async () => {
+        if (++started === 3) {
+          f.ex.stopped = true;
+          f.ex.abortController.abort(cause);
+        }
+        await new Promise<void>((resolve) => {
+          if (f.ex.abortController.signal.aborted) resolve();
+          else
+            f.ex.abortController.signal.addEventListener("abort", () => resolve(), {
+              once: true,
+            });
+        });
+        // What each in-flight record then throws says nothing about that record, even
+        // when it reads like a validation failure that would quarantine it.
+        throw new Error("Invalid normalization output after abort");
+      },
+    }),
+    (error) => error === cause,
+  );
+  assert.deepEqual(
+    f.tasks.filter((t) => t.stage === "normalize").map((t) => t.state),
+    ["paused", "paused", "paused"],
+  );
+  assert.ok(!f.tasks.some((t) => t.state === "quarantined"));
+  // The stop keeps the reason of whatever aborted the run.
+  assert.notEqual(f.ex.stopReason, "global_stage_failure");
+});

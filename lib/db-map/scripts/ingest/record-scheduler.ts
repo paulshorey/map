@@ -3,6 +3,7 @@ import {
   seedTasks,
   claimTasks,
   failTask,
+  pauseTask,
   taskCounts,
   unfinishedTaskCounts,
   RECORD_STAGES,
@@ -13,6 +14,7 @@ import {
 import { Execution, errorDetails, type AttemptResult } from "./execution.js";
 import { LlmError } from "./providers/llm.js";
 import { withDatabaseOperation } from "./database-telemetry.js";
+import { interruption } from "./interruption.js";
 export function recordFailure(error: unknown) {
   // Unknown code/database/provider-shape failures stop globally. Only recognized record validation is isolated.
   if (error instanceof LlmError)
@@ -141,7 +143,7 @@ export async function runRecordScheduler(options: {
             launched++;
             const work = options
               .execute(claim)
-              .then((result) => {
+              .then(async (result) => {
                 if (result?.reason === UNLOCATED_DROPPED) {
                   // Dropped: nothing downstream will run for this record.
                   finishedRecords.add(claim.source_record_id);
@@ -162,13 +164,30 @@ export async function runRecordScheduler(options: {
                 } else if (result?.status === "blocked") {
                   finishedRecords.add(claim.source_record_id);
                   frontier.delete(claim.source_record_id);
-                }
+                } else if (result?.status === "paused")
+                  // Stopped before (or between) attempts: the claim is handed back now
+                  // rather than left `running` until the next execution resets it.
+                  await pauseTask(db, claim).catch(() => undefined);
                 consecutiveRecordFailures.set(stage, 0);
               })
               .catch(async (error) => {
                 const detail = errorDetails(error);
-                if (detail.code === "ingest_paused") {
-                  await failTask(db, claim, detail, false);
+                // An interrupted record did not fail: its task waits for the resume, is
+                // never quarantined and does not count toward systemic failure.
+                const interrupted = interruption(
+                  error,
+                  ex.abortController.signal,
+                );
+                if (interrupted === "stopped") {
+                  await pauseTask(db, claim);
+                  return;
+                }
+                if (interrupted === "aborted") {
+                  // The database may be what failed; the next execution resets the claim.
+                  await pauseTask(db, claim).catch(() => undefined);
+                  // The run fails for the cause of the abort, not for this record.
+                  fatal ??= ex.abortController.signal.reason ?? error;
+                  ex.stopped = true;
                   return;
                 }
                 const quarantine = recordFailure(error);

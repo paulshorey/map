@@ -34,6 +34,17 @@ export interface Job {
   health_checks: number;
   last_health_at?: string;
   last_health_evidence?: Record<string, unknown>;
+  /**
+   * The latest unhealthy probes (at most ten). A single one only schedules a recheck a
+   * minute later; the worker is stopped when two in a row are unhealthy.
+   */
+  health_problems?: Array<{
+    observed_at: string;
+    reason: string;
+    error?: string;
+    consecutive: number;
+    stopped: boolean;
+  }>;
   finished_at?: string;
   stop_reason?: string;
   result?: Record<string, unknown>;

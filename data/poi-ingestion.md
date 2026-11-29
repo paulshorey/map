@@ -107,7 +107,9 @@ Three distinct questions need distinct evidence:
 | `research_pipeline_jobs`                                     | Older mutable normalization job state. Useful diagnostic evidence, but not the execution history or managed resume authority.                    |
 
 Attempts are inserted as `running` before work. They finish as `succeeded`, `reused`,
-`skipped`, `failed`, `blocked`, `waiting_budget`, or `paused`. When a replacement worker
+`skipped`, `failed`, `blocked`, `waiting_budget`, or `paused`. A record refused or cut short
+because the run was stopping finishes as `paused` or `interrupted`, never `failed` (see
+[interruptions](#interruptions-are-not-failures)). When a replacement worker
 owns the source lock, unfinished attempts of the resumed run become `interrupted` and retries
 append new attempts. Completed record attempts are skipped on resume while their outputs remain valid; missing or changed downstream outputs are checked again, then recomputed where supported or reported as blocked. Report/verify rerun.
 The JSON output from an attempt identifies its normalization, geocode, embedding, canonical,
@@ -597,6 +599,30 @@ on the next five-second heartbeat. The current provider request/transaction is a
 finish; this is not instantaneous cancellation. A second signal exits immediately.
 Provider adapters have request timeouts, but retries may extend the total wait.
 
+#### Interruptions are not failures
+
+A record is interrupted when the execution stops admitting its provider call (a pause,
+maintenance, a handled signal, a supervisor stop, a quota or budget stop, or a stop caused by
+a failure elsewhere) or when the execution aborts while the record is in flight.
+`scripts/ingest/interruption.ts` is the one classifier; stages do not match error text.
+
+- The record keeps the state it had: `normalization_state` is untouched, its task becomes
+  `paused` (pending again on resume) and it is never quarantined or counted toward the
+  ten-in-a-row systemic stop.
+- Its attempt finishes as `paused` (refused before anything was sent) or `interrupted` (cut
+  short by an abort), not `failed`. A normalization request that was never sent leaves no
+  request row, so it is neither a failed request nor part of `--max-llm-requests`. A
+  request aborted in flight was sent and keeps its row.
+- A run whose whole-run stage (consolidation) was refused ends `paused` with the stop's
+  reason. An abort still fails the run once, for the abort's own cause.
+- A run paused on request (`pause_requested`, `SIGTERM`, `SIGINT`) is resumable without
+  diagnosis. The import queue stops as `stopped`, not `needs_attention`, and `resume`
+  continues the same run after maintenance has ended. A pause at the run's own provider
+  caps or a `--stop-after` target still needs a decision.
+
+One failed heartbeat statement (a 10 s statement timeout on a busy database) is retried at
+the next beat; a second in a row, or any connection error, still ends the run.
+
 Each managed invocation owns a PostgreSQL session advisory lock for its source. Heartbeats
 use that connection; losing it terminates the worker. The matcher also holds its existing
 global match lock during match/consolidation work. Locks protect managed workers; avoid
@@ -1002,6 +1028,8 @@ otherwise the most recent. Status such as upcoming, ongoing, or past is derived 
   plain import to finish"); a plain full import is refused while a queue is active or waiting. If an import's lock connection drops,
   the import exits at once (resume it later) rather than run unfenced. A confirmed `stop --now`
   is recorded as an operator stop;
+- a run paused on request during its import (`ingest:pause`, `ingest:control stop`,
+  maintenance, a handled signal) stops the queue as `stopped`; `resume` continues the same run;
 - an unfinished earlier run of a file is adopted automatically only if it stopped at the daily
   geocoding quota or by an operator stop (and resumes with its saved limits); anything else,
   including a run stopped at its own provider caps, stops the queue for a decision. Files the

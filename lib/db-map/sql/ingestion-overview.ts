@@ -4,6 +4,7 @@ import {
 } from "../contracts/ingestion-operations.js";
 import { expectedCaptures } from "../lib/ingestion/expected-captures.js";
 import { PIPELINE_VERSIONS } from "../scripts/ingest/pipeline-versions.js";
+import { INTERRUPTED_CODE } from "../scripts/ingest/interruption.js";
 import type { Pool } from "pg";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -274,9 +275,12 @@ export async function getOverview(
       round(avg(reasoning_tokens))::int AS mean_reasoning_tokens,sum(estimated_cost_usd)::float AS known_cost_usd,
       count(*) FILTER(WHERE estimated_cost_usd IS NULL AND status='succeeded')::int AS unknown_cost_calls,
       max(started_at) AS last_request_at
-      FROM (SELECT * FROM research_ingest_provider_calls WHERE run_id=$1 ORDER BY started_at DESC LIMIT 1000) q
+      FROM (SELECT * FROM research_ingest_provider_calls WHERE run_id=$1
+        -- A call refused before it was sent (the run was stopping) is neither a request nor a failure.
+        AND error->>'code' IS DISTINCT FROM $2
+        ORDER BY started_at DESC LIMIT 1000) q
       GROUP BY provider,operation`,
-            [run],
+            [run, INTERRUPTED_CODE],
           )
         ).rows
       : [];

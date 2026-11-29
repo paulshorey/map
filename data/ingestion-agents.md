@@ -63,8 +63,9 @@ pnpm --silent --filter @lib/db-map ingest:import-queue resume
 ```
 
 The queue runs one file at a time, starts the next only after the previous one succeeded
-with `coverage: complete`, waits out the daily geocoding quota, and stops as
-`needs_attention` on anything else. The one thing it retries by itself is a run that only
+with `coverage: complete`, waits out the daily geocoding quota, stops as `stopped` when its
+import was paused on request (resume it when ready), and stops as `needs_attention` on
+anything else. The one thing it retries by itself is a run that only
 lost its database connection, at most twice per file. The exact rules are in the
 runbook's [sequential import queue](poi-ingestion.md#sequential-import-queue).
 
@@ -114,9 +115,11 @@ Each job has a private, ignored directory `lib/db-map/.ingest-jobs/<uuid>/`:
 - `result.json`: exit code or signal, stop reason, verified database outcome, recent
   attempts, a bounded error tail and the exact resume command.
 
-Hourly probes stop a child with a stale heartbeat (over 120 seconds at the probe), a
-terminal execution despite a live child, missing identity, a failed database probe, or no
-recorded progress for two hours. The supervisor never retries ingestion. Verified database
+Hourly probes look for a stale heartbeat (over 120 seconds at the probe), a terminal
+execution despite a live child, missing identity, a failed database probe, or no recorded
+progress for two hours. One unhealthy probe never stops a child: it is recorded in
+`job.json` (`health_problems`) and repeated a minute later, and the child is stopped only
+when two probes in a row are unhealthy. The supervisor never retries ingestion. Verified database
 success plus exit zero is required for success; partial, budget, paused and error are
 distinct outcomes.
 

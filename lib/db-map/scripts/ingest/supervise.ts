@@ -254,8 +254,14 @@ export function terminalOutcome(
   status?: string,
   verified?: unknown,
 ) {
+  // An operator stop or a signal to the supervisor asks the worker to pause; that is not a
+  // failure. A run that had already failed keeps its failure. Every other supervisor stop
+  // (a health diagnosis, a deadline, lost tracking) still needs a person.
   if (stopReason)
-    return stopReason === "operator_stop" ? "paused" : "needs_attention";
+    return ["operator_stop", "supervisor_signal"].includes(stopReason) &&
+      status !== "failed"
+      ? "paused"
+      : "needs_attention";
   if (code === 0 && status === "succeeded" && verified) return "succeeded";
   if (
     code === 2 &&
@@ -342,6 +348,20 @@ async function worker(id: string) {
         return "no_progress_for_two_hours";
       return undefined;
     },
+    onHealthProblem: async (problem) => {
+      job.health_problems = [
+        ...(job.health_problems ?? []),
+        { observed_at: new Date().toISOString(), ...problem },
+      ].slice(-10);
+      console.error(
+        `health probe unhealthy (${problem.consecutive} in a row): ${problem.reason}` +
+          (problem.error ? `: ${problem.error}` : "") +
+          (problem.stopped
+            ? "; stopping the worker"
+            : "; rechecking in a minute before deciding"),
+      );
+      await persist();
+    },
     registerStop: (stop) => {
       const requested = () =>
         void access(jobPath(id, "stop.request"))
@@ -390,6 +410,7 @@ async function worker(id: string) {
     spawn_error: child.error,
     probe_error: probeError,
     health_checks: child.healthChecks,
+    health_problems: job.health_problems,
     evidence: dbEvidence,
     log: jobPath(id, "worker.log"),
     error_tail:

@@ -108,3 +108,31 @@ test("a stale or legacy running row never proves that a worker is alive", () => 
 test("shell commands quote arbitrary filenames literally", () => {
   assert.equal(shellQuote("file's $(name).csv"), "'file'\\''s $(name).csv'");
 });
+test("a run paused on request is resumable and needs no attention; other stops are inspected", () => {
+  const run = (status: string, stop_reason: string) => ({
+    id: "run",
+    managed: true,
+    status,
+    current_stage: "normalize",
+    heartbeat_at: new Date(),
+    options: {},
+    file_sha256: "hash",
+    extractor_version: "v1",
+    pipeline_versions: {},
+    category_slug: "campground",
+    stop_requested: false,
+    stop_reason,
+    fatal_error: null,
+  });
+  const unfinished = { ...fixture, ready: 40, verified: 40, normalized: 40 };
+  for (const reason of ["pause_requested", "SIGTERM", "SIGINT"]) {
+    const paused = assessFile({ ...unfinished, latest_run: run("paused", reason) });
+    assert.equal(paused.next, "Paused on request; resume its original scope", reason);
+    assert.equal(paused.attention, false, reason);
+  }
+  const inspect = "Inspect the last attempt, then resume its original scope";
+  assert.equal(assessFile({ ...unfinished, latest_run: run("paused", "provider_budget") }).next, inspect);
+  const failed = assessFile({ ...unfinished, latest_run: run("failed", "stage_error") });
+  assert.equal(failed.next, inspect);
+  assert.equal(failed.attention, true);
+});

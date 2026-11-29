@@ -15,6 +15,7 @@ import {
   finishTask,
   type TaskClaim,
 } from "../../sql/ingestion-tasks.js";
+import { interruption } from "./interruption.js";
 
 export type Outcome =
   | "succeeded"
@@ -121,6 +122,21 @@ export const errorDetails = (error: unknown) => ({
         }
       : undefined,
 });
+
+/**
+ * Whether one failed heartbeat may be retried at the next beat instead of ending the run.
+ * Only a cancelled statement qualifies (PostgreSQL 57014: the 10 s statement timeout on a
+ * busy database): the lock connection, and so the source lock, is intact. Any other error,
+ * or a second timeout in a row, stops the run as before.
+ */
+export function heartbeatFailureTolerated(
+  error: unknown,
+  consecutiveFailures: number,
+) {
+  return (
+    consecutiveFailures < 2 && (error as { code?: string })?.code === "57014"
+  );
+}
 
 /** Session lock is held for the entire invocation, including provider calls. */
 export async function lockSource(
@@ -280,10 +296,18 @@ export class Execution {
       );
       process.exit(1);
     });
+    let heartbeatFailures = 0;
     execution.timer = setInterval(() => {
       execution.pulse = execution.pulse
-        .then(() => execution.heartbeat())
+        .then(async () => {
+          await execution.heartbeat();
+          heartbeatFailures = 0;
+        })
         .catch((error) => {
+          if (heartbeatFailureTolerated(error, ++heartbeatFailures)) {
+            execution.journal("heartbeat_retry", errorDetails(error));
+            return;
+          }
           execution.journal("heartbeat_failed", errorDetails(error));
           execution.heartbeatError = error;
           execution.abortController.abort(error);
@@ -511,6 +535,37 @@ export class Execution {
       return result;
     } catch (error) {
       this.completed.get(stage)?.delete(target);
+      const interrupted = interruption(error, this.abortController.signal);
+      if (interrupted) {
+        // The record did not fail: it was refused or cut short because the execution is
+        // stopping. No failure row; the caller returns its task to the resumable state.
+        const reason =
+          this.stopReason ||
+          (interrupted === "aborted" ? "execution_aborted" : "stopped");
+        this.journal("attempt_interrupted", {
+          id,
+          stage,
+          target,
+          interruption: interrupted,
+          reason,
+        });
+        await this.db
+          .query(
+            `UPDATE research_ingest_attempts SET status=$2,output=$3,finished_at=now()
+            WHERE id=$1 AND status='running'`,
+            [
+              id,
+              interrupted === "stopped" ? "paused" : "interrupted",
+              JSON.stringify({ status: "paused", reason, interruption: interrupted }),
+            ],
+          )
+          // An abort can follow a lost database. The next execution then labels the row
+          // interrupted; the error that matters is the one being rethrown.
+          .catch((failure) =>
+            this.journal("attempt_interruption_unrecorded", errorDetails(failure)),
+          );
+        throw error;
+      }
       this.journal("attempt_failed", {
         id,
         stage,

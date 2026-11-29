@@ -35,6 +35,7 @@ import {
   type ResolvedSourceFile,
 } from "./source-file.js";
 import { getExtractor } from "./sources.js";
+import { interruption } from "./interruption.js";
 import type { RawRecord } from "./types.js";
 import { rebuildCanonicalPoi } from "./merge.js";
 
@@ -1715,6 +1716,14 @@ export async function runOrchestration(
       [ctx.runId, JSON.stringify(PIPELINE_VERSIONS), ex.id],
     );
   } catch (error) {
+    // A whole-run stage (consolidation) refused because the execution is stopping was
+    // interrupted, not broken: the run pauses with the stop's own reason and resumes later.
+    // An abort is different: the run fails below for whatever aborted it.
+    if (interruption(error) === "stopped") {
+      finalStatus = "paused";
+      reason = ex.stopReason || "interrupted";
+      return;
+    }
     finalStatus = "failed";
     const code = (error as { code?: string })?.code;
     // Deliberate stops keep their own name so status and the queue can tell them apart.

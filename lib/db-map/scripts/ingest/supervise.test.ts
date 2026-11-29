@@ -168,3 +168,14 @@ test("native watch allows uncapped continuous imports and validates optional lim
   ])
     assert.throws(() => parseSupervisorArgs(bad));
 });
+test("a stop someone asked for is a pause; a failed run and health stops are not", () => {
+  assert.equal(terminalOutcome(2, "operator_stop", "paused"), "paused");
+  assert.equal(terminalOutcome(2, "supervisor_signal", "paused"), "paused");
+  // The run had already failed when the stop arrived: the failure is kept.
+  assert.equal(terminalOutcome(2, "operator_stop", "failed"), "needs_attention");
+  assert.equal(terminalOutcome(1, "supervisor_signal", "failed"), "needs_attention");
+  for (const reason of ["health_probe_failed", "stale_heartbeat_at_hourly_check", "wall_clock_limit"])
+    assert.equal(terminalOutcome(2, reason, "paused"), "needs_attention", reason);
+  // A worker that paused by itself (ingest:pause, maintenance) reports its stored status.
+  assert.equal(terminalOutcome(2, undefined, "paused"), "paused");
+});
