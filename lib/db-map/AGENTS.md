@@ -116,6 +116,10 @@ unit test in this package and `apps/ingestion` in about 30 seconds, with no data
 provider; new files matching that name are picked up automatically. Run
 `pnpm --filter @lib/db-map check-types` as well.
 
+Use Node 24, as CI does. The file patterns need Node 21 or newer, and
+`database-telemetry.test.ts` fails on Node 22. Two tests are reported as skipped: each
+runs only when its own disposable-database variable is set.
+
 | File name               | Needs                                                   | Run with                                                              |
 | ----------------------- | ------------------------------------------------------- | --------------------------------------------------------------------- |
 | `*.test.ts`             | Nothing: fakes only                                     | `pnpm test`                                                           |

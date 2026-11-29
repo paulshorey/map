@@ -6,7 +6,7 @@
   "scripts": {
     "start": "PORT=${PORT:-5001} tsx server.ts",
     "check-types": "tsc --noEmit",
-    "test": "tsx --test \"*.test.ts\""
+    "test": "tsx --test \"**/!(*.integration).test.ts\""
   },
   "dependencies": {
     "@lib/db-map": "workspace:*"
