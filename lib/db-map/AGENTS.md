@@ -113,8 +113,8 @@ Check with `pnpm --filter ./apps/map build` (Railway runs the same build).
 
 Run `pnpm test` from the repository root before opening a PR. It runs every `*.test.ts`
 unit test in this package and `apps/ingestion` in about 30 seconds, with no database or
-provider; new files matching that name are picked up automatically. Run
-`pnpm --filter @lib/db-map check-types` as well.
+provider; new files matching that name under `lib/`, `scripts/` or `sql/` are picked up
+automatically. Run `pnpm --filter @lib/db-map check-types` as well.
 
 Use Node 24, as CI does. The file patterns need Node 21 or newer, and
 `database-telemetry.test.ts` fails on Node 22. Two tests are reported as skipped: each
@@ -124,7 +124,10 @@ runs only when its own disposable-database variable is set.
 | ----------------------- | ------------------------------------------------------- | --------------------------------------------------------------------- |
 | `*.test.ts`             | Nothing: fakes only                                     | `pnpm test`                                                           |
 | `*.integration.test.ts` | The disposable loopback database in [README](README.md) | `pnpm --filter @lib/db-map test:integration`                          |
-| `*.integration.ts`      | `DB_MAP_URL`; writes its own temporary fixtures         | Its own `ingest:test-*` script, only when changing the code it covers |
+| `*.integration.ts`      | `DB_MAP_URL`; some an owned maintenance token           | Its own `ingest:test-*` script, only when changing the code it covers |
+
+A `*.integration.ts` script runs against the database `DB_MAP_URL` names. Read its header
+for what it needs and touches before running it.
 
 ## Validation and diagnostic tooling
 
