@@ -434,13 +434,13 @@ test("GLM reasoning telemetry accepts the provider output-token details shape", 
 test("stale provider/endpoint overrides fail before any request or credential lookup", async () => {
   delete process.env.FIREWORKS_API_KEY;
   for (const change of [
-    { provider: "deepinfra" },
-    { provider: "fireworks", baseUrl: "https://api.deepinfra.com/v1/openai" },
+    { provider: "another-provider" },
+    { provider: "fireworks", baseUrl: "https://api.example.com/v1" },
   ]) {
     Object.assign(ingestConfig.llm, change);
     await assert.rejects(
       completeChat({ system: "fixture", user: "fixture" }),
-      /remove stale DeepInfra overrides/,
+      /LLM_PROVIDER must be fireworks/,
     );
   }
   assert.equal(calls, 0);
