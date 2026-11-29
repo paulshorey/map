@@ -3,7 +3,8 @@
  * key must be distinct: a session lock and a transaction lock on the same key block each other.
  *
  * Bigint keys:
- * - `CANONICAL_WRITER_LOCK`: per transaction, by everything that writes canonical POIs.
+ * - `CANONICAL_WRITER_LOCK`: per transaction, by everything that writes canonical POIs; also
+ *   held by the matcher's session for a consolidation sweep (`holdCanonicalWriters`).
  * - `hashtextextended(source slug, 91831)`: one managed worker per source (execution.ts).
  *
  * Two-int keys in `INGEST_LOCK_NAMESPACE`: 1 worker admission (shared for a worker's
@@ -12,13 +13,15 @@
  */
 export const INGEST_LOCK_NAMESPACE = 91832;
 export const INVENTORY_SCAN_LOCK = 3;
-/** Taken inside a transaction and waited for; held only until that transaction ends. */
+/** Taken inside a transaction and waited for; normally held only until that transaction ends. */
 export const CANONICAL_WRITER_LOCK = 0x5018a;
 /**
  * Held for a whole `runMatch` call so two matchers never interleave; a second matcher fails
  * fast. It is deliberately not the canonical writer lock: another process that is merely
  * inside a canonical transaction (a rebuild, a review-flag refresh, an activation) makes the
  * matcher's own transactions wait their turn, and is not mistaken for a second matcher.
+ * It does not keep canonical writers out: every matcher transaction that touches canonicals
+ * must take `CANONICAL_WRITER_LOCK` itself.
  */
 export const MATCH_GUARD_LOCK = 8;
 
@@ -40,6 +43,21 @@ export async function releaseMatchGuard(client: LockClient): Promise<void> {
     INGEST_LOCK_NAMESPACE,
     MATCH_GUARD_LOCK,
   ]);
+}
+
+/**
+ * Session hold on the canonical writer lock, for work that reads canonicals and writes them
+ * in later transactions (the consolidation sweep plans from one read, then applies). It waits
+ * for any open canonical transaction, then keeps writers in other processes out until
+ * released. The holder's own transactions still take the transaction lock: one session may
+ * hold both. Release it, or close the connection; a pooled connection must not keep it.
+ */
+export async function holdCanonicalWriters(client: LockClient): Promise<void> {
+  await client.query("SELECT pg_advisory_lock($1::bigint)", [CANONICAL_WRITER_LOCK]);
+}
+
+export async function releaseCanonicalWriters(client: LockClient): Promise<void> {
+  await client.query("SELECT pg_advisory_unlock($1::bigint)", [CANONICAL_WRITER_LOCK]);
 }
 /** Held for its lifetime by the one import-queue worker (ingest:import-queue), on any host. */
 export const IMPORT_QUEUE_LOCK = 4;

@@ -2,6 +2,8 @@ import { ensureLocationAssessment } from "../../sql/location-assessments.js";
 import { PIPELINE_VERSIONS } from "./pipeline-versions.js";
 import {
   CANONICAL_WRITER_LOCK,
+  holdCanonicalWriters,
+  releaseCanonicalWriters,
   releaseMatchGuard,
   tryMatchGuard,
 } from "../../lib/ingestion/locks.js";
@@ -1508,6 +1510,8 @@ async function runMatchInternal(
     consolidated: 0,
     stopped: false,
   };
+  // A session lock that could not be released must not go back to the pool with its connection.
+  let sessionLocksReleased = true;
 
   try {
     if (!(await tryMatchGuard(client))) {
@@ -1522,6 +1526,10 @@ async function runMatchInternal(
     if (opts.recluster) {
       await client.query("BEGIN");
       try {
+        // The match guard excludes other matchers only; canonical writers need this lock.
+        await client.query("SELECT pg_advisory_xact_lock($1)", [
+          CANONICAL_WRITER_LOCK,
+        ]);
         const reset = await resetClusters(client, opts.keepDecisions);
         await client.query("COMMIT");
         console.log(
@@ -1641,17 +1649,32 @@ async function runMatchInternal(
     }
 
     if (opts.consolidate && !shutdown.requested) {
-      stats.consolidated = await runConsolidation(client, {
-        dryRun: opts.dryRun,
-        noLlm: opts.noLlm,
-        strictLlm: opts.strictLlm,
-        shouldStop: () => shutdown.requested,
-      });
+      // Each pass plans from one read of the canonicals and applies the plans in later
+      // transactions without rechecking them, so writers in other processes stay out for
+      // the whole sweep.
+      await holdCanonicalWriters(client);
+      try {
+        stats.consolidated = await runConsolidation(client, {
+          dryRun: opts.dryRun,
+          noLlm: opts.noLlm,
+          strictLlm: opts.strictLlm,
+          shouldStop: () => shutdown.requested,
+        });
+      } finally {
+        try {
+          await releaseCanonicalWriters(client);
+        } catch {
+          sessionLocksReleased = false;
+        }
+      }
     }
 
     if (opts.gcOrphans && !shutdown.requested) {
       await client.query("BEGIN");
       try {
+        await client.query("SELECT pg_advisory_xact_lock($1)", [
+          CANONICAL_WRITER_LOCK,
+        ]);
         stats.garbageCollected = await gcOrphanCanonicals(client, opts.dryRun);
         if (opts.dryRun) {
           await client.query("ROLLBACK");
@@ -1673,9 +1696,10 @@ async function runMatchInternal(
     try {
       await releaseMatchGuard(client);
     } catch {
-      // Connection may already be closing; nothing useful to do.
+      sessionLocksReleased = false;
     }
-    client.release();
+    // Closing the connection is what releases a session lock it still holds.
+    client.release(!sessionLocksReleased);
   }
 
   stats.stopped = shutdown.requested;

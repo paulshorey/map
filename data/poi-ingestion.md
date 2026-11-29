@@ -53,8 +53,11 @@ The match guard has its own key, separate from the canonical writer lock that ev
 transaction takes. Only a second matcher trips the guard. Another process that is inside a
 canonical transaction (a review-flag refresh, a canonical rebuild, an activation of a linked
 record) does not: the matcher's transactions wait for that transaction to end, and the other
-process waits for the matcher's current transaction, not for its whole run. Lock keys are
-registered in [`lib/ingestion/locks.ts`](../lib/db-map/lib/ingestion/locks.ts).
+process waits for the matcher's current transaction, not for its whole run. The exception is
+a consolidation sweep, which plans merges from one read and applies them in later
+transactions: it holds the writer lock from its first read to its last merge, so writers in
+other processes wait for the whole sweep. Lock keys are registered in
+[`lib/ingestion/locks.ts`](../lib/db-map/lib/ingestion/locks.ts).
 
 A record that cannot be located from its own data is dropped automatically and does not
 hold up its file; see [unlocatable records](#unlocatable-records-are-dropped).
