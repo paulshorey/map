@@ -1177,8 +1177,9 @@ resuming: a new process starts counting from zero.
 
 It does not catch a loop whose requests keep succeeding, and a completion that arrives but
 fails the caller's validation counts as a success here. Finite `--max-llm-requests` and
-`--max-cost-usd` cap normalization requests and `--geocode-limit` caps geocoder calls;
-matching, description-fusion and embedding requests have no cap.
+`--max-cost-usd` are budgets for normalization only, checked between records, and
+`--geocode-limit` counts completed geocoder lookups only; matching, description-fusion and
+embedding requests have no limit.
 
 Standalone `ingest:geocode` and `ingest:embed` also reject unknown or valueless flags, as
 `ingest:normalize`, `ingest:match` and `ingest:run` already did: a mistyped `--limit` stops the
