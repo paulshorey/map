@@ -17,6 +17,8 @@ import {
 import { recordLocations, writeRecordLocations } from "./record-locations.js";
 import {
   CANONICAL_WRITER_LOCK,
+  INGEST_LOCK_NAMESPACE,
+  MATCH_GUARD_LOCK,
   holdCanonicalWriters,
   releaseCanonicalWriters,
   releaseMatchGuard,
@@ -277,18 +279,20 @@ test(
   },
 );
 
-/** Resolves once another session is queued behind an advisory lock that `holder` holds. */
-async function waitsFor(holder: pg.Client): Promise<void> {
+const backendPid = async (client: pg.Client): Promise<number> =>
+  (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+
+/** Resolves once `waiter`'s backend is queued behind a lock that `holder`'s backend holds. */
+async function waitsFor(holder: pg.Client, holderPid: number, waiterPid: number): Promise<void> {
   for (let attempt = 0; attempt < 400; attempt++) {
     const { rows } = await holder.query(
-      `SELECT 1 FROM pg_locks
-       WHERE locktype = 'advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
-       LIMIT 1`,
+      "SELECT $1::int = ANY(pg_blocking_pids($2::int)) AS blocked",
+      [holderPid, waiterPid],
     );
-    if (rows.length) return;
+    if (rows[0].blocked) return;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  assert.fail("no session waited for the lock");
+  assert.fail("the expected session never waited for the lock");
 }
 
 test(
@@ -302,53 +306,50 @@ test(
     const other = new pg.Client({ connectionString: connection });
     await matcher.connect();
     await other.connect();
+    const [matcherPid, otherPid] = [await backendPid(matcher), await backendPid(other)];
     const writerLock = (client: pg.Client) =>
       client.query("SELECT pg_advisory_xact_lock($1::bigint)", [CANONICAL_WRITER_LOCK]);
-    const writesWithin2s = async (client: pg.Client) => {
+    // A lock that is never granted fails the test instead of hanging it.
+    const begin = async (client: pg.Client, lockTimeout: string) => {
       await client.query("BEGIN");
-      try {
-        await client.query("SET LOCAL lock_timeout = '2s'");
-        await writerLock(client);
-        await client.query("COMMIT");
-      } catch (error) {
-        await client.query("ROLLBACK");
-        throw error;
-      }
+      await client.query(`SET LOCAL lock_timeout = '${lockTimeout}'`);
     };
     try {
       // Another process is mid-way through a canonical transaction (a review-flag refresh, say).
-      await other.query("BEGIN");
+      await begin(other, "30s");
       await writerLock(other);
       assert.equal(await tryMatchGuard(matcher), true, "a canonical writer is not a second matcher");
       assert.equal(await tryMatchGuard(other), false, "a second matcher still fails fast");
 
       // The matcher's own transaction waits for that writer instead of failing.
-      await matcher.query("BEGIN");
+      await begin(matcher, "30s");
       let acquired = false;
       const waiting = writerLock(matcher).then(() => {
         acquired = true;
       });
-      await waitsFor(other);
+      await waitsFor(other, otherPid, matcherPid);
       assert.equal(acquired, false, "the matcher waits while the other transaction is open");
       await other.query("COMMIT");
       await waiting;
       await matcher.query("COMMIT");
 
       // Between the matcher's transactions, other writers are not held up by its guard.
-      await writesWithin2s(other);
+      await begin(other, "2s");
+      await writerLock(other);
+      await other.query("COMMIT");
 
       // A consolidation sweep holds the writer lock in its session: its own transactions
       // still take the transaction lock, and other writers wait until the sweep releases it.
       await holdCanonicalWriters(matcher);
-      await matcher.query("BEGIN");
+      await begin(matcher, "2s");
       await writerLock(matcher);
       await matcher.query("COMMIT");
-      await other.query("BEGIN");
+      await begin(other, "30s");
       let wrote = false;
       const writing = writerLock(other).then(() => {
         wrote = true;
       });
-      await waitsFor(matcher);
+      await waitsFor(matcher, matcherPid, otherPid);
       assert.equal(wrote, false, "the sweep keeps writers out between its transactions");
       await releaseCanonicalWriters(matcher);
       await writing;
@@ -373,9 +374,15 @@ test("recluster, consolidation and orphan GC take the canonical writer lock befo
     const statements: string[] = [];
     let destroyed: unknown;
     const client = {
-      async query(text: string) {
+      async query(text: string, params?: unknown[]) {
         const sql = text.replace(/\s+/g, " ").trim();
-        statements.push(/canonical_pois|research_pois/.test(sql) ? "canonicals" : sql);
+        statements.push(
+          /canonical_pois|research_pois/.test(sql)
+            ? "canonicals"
+            : params
+              ? `${sql} ${JSON.stringify(params)}`
+              : sql,
+        );
         if (failing && sql.startsWith(failing)) throw new Error("connection lost");
         if (statements.at(-1) === "canonicals") throw stop;
         return { rows: [{ locked: true }], rowCount: 0 };
@@ -405,12 +412,14 @@ test("recluster, consolidation and orphan GC take the canonical writer lock befo
     );
     return { statements, destroyed };
   };
-  const guard = "SELECT pg_try_advisory_lock($1, $2) AS locked";
-  const unguard = "SELECT pg_advisory_unlock($1, $2)";
+  const guardKey = JSON.stringify([INGEST_LOCK_NAMESPACE, MATCH_GUARD_LOCK]);
+  const writerKey = JSON.stringify([CANONICAL_WRITER_LOCK]);
+  const guard = `SELECT pg_try_advisory_lock($1, $2) AS locked ${guardKey}`;
+  const unguard = `SELECT pg_advisory_unlock($1, $2) ${guardKey}`;
   const inTransaction = [
     guard,
     "BEGIN",
-    "SELECT pg_advisory_xact_lock($1)",
+    `SELECT pg_advisory_xact_lock($1) ${writerKey}`,
     "canonicals",
     "ROLLBACK",
     unguard,
@@ -419,9 +428,9 @@ test("recluster, consolidation and orphan GC take the canonical writer lock befo
   assert.deepEqual(await run({ gcOrphans: true }), { statements: inTransaction, destroyed: false });
   const sweep = [
     guard,
-    "SELECT pg_advisory_lock($1::bigint)",
+    `SELECT pg_advisory_lock($1::bigint) ${writerKey}`,
     "canonicals",
-    "SELECT pg_advisory_unlock($1::bigint)",
+    `SELECT pg_advisory_unlock($1::bigint) ${writerKey}`,
     unguard,
   ];
   assert.deepEqual(await run({ consolidate: true }), { statements: sweep, destroyed: false });
@@ -430,5 +439,39 @@ test("recluster, consolidation and orphan GC take the canonical writer lock befo
     statements: sweep,
     destroyed: true,
   });
-  assert.equal((await run({ gcOrphans: true }, unguard)).destroyed, true);
+  assert.equal((await run({ gcOrphans: true }, "SELECT pg_advisory_unlock($1, $2)")).destroyed, true);
+  // A failed acquisition may still be granted by the server: that connection is closed too.
+  const lost = new Error("connection lost");
+  const statements: string[] = [];
+  let destroyed: unknown;
+  await assert.rejects(
+    runMatch(
+      {
+        connect: async () => ({
+          async query(text: string) {
+            statements.push(text);
+            if (text.includes("pg_advisory_lock(")) throw lost;
+            return { rows: [{ locked: true }], rowCount: 0 };
+          },
+          release(destroy?: unknown) {
+            destroyed = destroy;
+          },
+        }),
+      } as unknown as Pool,
+      {
+        recordId: randomUUID(),
+        dryRun: true,
+        noLlm: true,
+        recluster: false,
+        gcOrphans: false,
+        consolidate: true,
+        consolidateOnly: true,
+        tHigh: 0.9,
+        tLow: 0.5,
+      },
+      { requested: false, count: 0 },
+    ),
+    lost,
+  );
+  assert.equal(destroyed, false, "the release that followed succeeded, so the session holds nothing");
 });

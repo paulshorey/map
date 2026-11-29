@@ -3,8 +3,9 @@
  * key must be distinct: a session lock and a transaction lock on the same key block each other.
  *
  * Bigint keys:
- * - `CANONICAL_WRITER_LOCK`: per transaction, by everything that writes canonical POIs; also
- *   held by the matcher's session for a consolidation sweep (`holdCanonicalWriters`).
+ * - `CANONICAL_WRITER_LOCK`: per transaction, by every ingestion stage that writes canonical
+ *   POIs (not the seed and KML/JSON import helper `insertPois`); also held by the matcher's
+ *   session for a consolidation sweep (`holdCanonicalWriters`).
  * - `hashtextextended(source slug, 91831)`: one managed worker per source (execution.ts).
  *
  * Two-int keys in `INGEST_LOCK_NAMESPACE`: 1 worker admission (shared for a worker's

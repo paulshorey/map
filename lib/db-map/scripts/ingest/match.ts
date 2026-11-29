@@ -1652,8 +1652,11 @@ async function runMatchInternal(
       // Each pass plans from one read of the canonicals and applies the plans in later
       // transactions without rechecking them, so writers in other processes stay out for
       // the whole sweep.
-      await holdCanonicalWriters(client);
+      // An acquisition that fails here may still be granted by the server, so the connection
+      // counts as holding the lock until the release below succeeds.
+      sessionLocksReleased = false;
       try {
+        await holdCanonicalWriters(client);
         stats.consolidated = await runConsolidation(client, {
           dryRun: opts.dryRun,
           noLlm: opts.noLlm,
@@ -1663,8 +1666,9 @@ async function runMatchInternal(
       } finally {
         try {
           await releaseCanonicalWriters(client);
+          sessionLocksReleased = true;
         } catch {
-          sessionLocksReleased = false;
+          // The connection is closed instead of returned to the pool.
         }
       }
     }
