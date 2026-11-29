@@ -40,7 +40,7 @@ function parseArgs() {
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === "--category" && args[i + 1]) {
+    if (arg === "--category" && args[i + 1] && !args[i + 1]!.startsWith("--")) {
       category = args[++i]!;
     } else if (arg === "--replace-manual") {
       replaceManual = true;
@@ -266,6 +266,14 @@ async function main() {
 
   if (skipped.length > 0 && skipped.length <= 10) {
     console.log("Skipped:", skipped.join(", "));
+  }
+
+  if (replaceManual && skipped.length > 0) {
+    console.error(
+      `Refusing --replace-manual: ${skipped.length} placemarks were skipped. ` +
+        `Replacing needs every placemark to be importable. Nothing was deleted.`,
+    );
+    process.exit(1);
   }
 
   if (dryRun) {

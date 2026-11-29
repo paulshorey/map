@@ -33,6 +33,7 @@ before(async () => {
   if (skip) return;
   const url = new URL(connection!);
   assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+  assert.ok(!url.searchParams.has("host"));
   assert.equal(url.pathname, "/map_location_assessment_test");
   pool = new pg.Pool({ connectionString: connection, max: 2 });
   await pool.query(
@@ -127,50 +128,78 @@ test("a replacement that cannot insert every POI deletes nothing", { skip }, asy
 });
 
 test("replacement is refused, deleting nothing, while the pipeline has matched, built or redirected a manual POI", { skip }, async () => {
-  await insertPois(pool, [poi("touched"), poi("other")], { log: () => {} });
-  const id = async (name: string) =>
-    (await pool.query("SELECT id FROM canonical_pois WHERE name = $1", [`${tag} ${name}`]))
-      .rows[0].id as string;
-  const [touched, other] = [await id("touched"), await id("other")];
+  await insertPois(pool, [poi("touched")], { log: () => {} });
+  const touched = (
+    await pool.query("SELECT id FROM canonical_pois WHERE name = $1", [`${tag} touched`])
+  ).rows[0].id as string;
+  const pipeline = (
+    await pool.query(
+      "INSERT INTO canonical_pois(name, lng, lat, origin) VALUES($1, 1, 2, 'research') RETURNING id",
+      [`${tag} pipeline neighbour`],
+    )
+  ).rows[0].id as string;
   const source = (
     await pool.query("INSERT INTO research_sources(slug, name) VALUES($1, $1) RETURNING id", [tag])
   ).rows[0].id;
   const record = randomUUID();
+  await pool.query(
+    `INSERT INTO research_pois(id, source_id, source_record_id, name, name_normalized, raw,
+       category_slugs, is_poi, normalization_state)
+     VALUES($1::uuid, $2, $1::text, $3, $3, '{}', ARRAY[]::text[], true, 'active')`,
+    [record, source, `${tag} record`],
+  );
   const before = await names("manual");
 
-  // Each link is pipeline output that deleting the manual POI would cascade away or orphan.
-  const links: Array<[add: string, remove: string, params: unknown[]]> = [
+  // Each link on its own is pipeline output that deleting the manual POI would cascade away
+  // or orphan. A retired membership is not: it stays in place and must not block.
+  const links: Array<[link: string, add: string, undo: string, params: unknown[]]> = [
     [
-      `INSERT INTO research_pois(id, source_id, source_record_id, name, name_normalized, raw,
-         category_slugs, is_poi, normalization_state, canonical_poi_id)
-       VALUES($1::uuid, $2, $1::text, $3, $3, '{}', ARRAY[]::text[], true, 'active', $4)`,
-      "DELETE FROM research_pois WHERE canonical_poi_id = $1",
-      [record, source, `${tag} record`, touched],
+      "linked research record",
+      "UPDATE research_pois SET canonical_poi_id = $2 WHERE id = $1",
+      "UPDATE research_pois SET canonical_poi_id = NULL WHERE id = $1 AND canonical_poi_id = $2",
+      [record, touched],
     ],
     [
+      "active membership",
+      `INSERT INTO research_canonical_memberships(research_poi_id, canonical_poi_id, matcher_version)
+       VALUES($1, $2, 'fixture')`,
+      `UPDATE research_canonical_memberships SET active = false, retired_at = now()
+       WHERE research_poi_id = $1 AND canonical_poi_id = $2`,
+      [record, touched],
+    ],
+    [
+      "canonical build",
       `INSERT INTO canonical_poi_builds(canonical_poi_id, input_hash, builder_version, status, fields)
        VALUES($1, 'fixture', 'fixture', 'accepted', '{}')`,
       "DELETE FROM canonical_poi_builds WHERE canonical_poi_id = $1",
       [touched],
     ],
     [
+      "redirect from the manual POI",
       "INSERT INTO canonical_poi_redirects(from_poi_id, to_poi_id, reason) VALUES($1, $2, 'fixture')",
-      "DELETE FROM canonical_poi_redirects WHERE from_poi_id = $1",
-      [touched, other],
+      "DELETE FROM canonical_poi_redirects WHERE from_poi_id = $1 AND to_poi_id = $2",
+      [touched, pipeline],
+    ],
+    [
+      "redirect to the manual POI",
+      "INSERT INTO canonical_poi_redirects(from_poi_id, to_poi_id, reason) VALUES($1, $2, 'fixture')",
+      "DELETE FROM canonical_poi_redirects WHERE from_poi_id = $1 AND to_poi_id = $2",
+      [pipeline, touched],
     ],
   ];
-  for (const [add, remove, params] of links) {
+  for (const [link, add, undo, params] of links) {
     await pool.query(add, params);
     await assert.rejects(
       insertPois(pool, [poi("never inserted")], { replaceManual: true, log: () => {} }),
-      /Refusing to replace manual POIs: the ingestion pipeline has matched, built or redirected \d+ of the \d+ .*Nothing was deleted/,
-      add,
+      /Refusing to replace manual POIs: the ingestion pipeline has matched, built or redirected 1 of the \d+ .*Nothing was deleted/,
+      link,
     );
-    assert.deepEqual(await names("manual"), before, add);
-    await pool.query(remove, [touched]);
+    assert.deepEqual(await names("manual"), before, link);
+    await pool.query(undo, params);
   }
 
   const retried = await insertPois(pool, [poi("after")], { replaceManual: true, log: () => {} });
   assert.ok(retried.deletedManual >= before.length);
   assert.deepEqual(await names("manual"), ["after"]);
+  assert.deepEqual(await names("research"), ["pipeline", "pipeline neighbour"]);
 });

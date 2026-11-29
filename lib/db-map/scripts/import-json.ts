@@ -71,7 +71,7 @@ function parseArgs() {
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === "--category" && args[i + 1]) {
+    if (arg === "--category" && args[i + 1] && !args[i + 1]!.startsWith("--")) {
       category = args[++i]!;
     } else if (arg === "--replace-manual") {
       replaceManual = true;
@@ -224,6 +224,14 @@ async function main() {
   }
 
   console.log(`\nValid: ${valid.length} / ${data.length}`);
+
+  if (replaceManual && validationErrors.length > 0) {
+    console.error(
+      `Refusing --replace-manual: ${validationErrors.length} entries failed validation. ` +
+        `Replacing needs every entry to be importable. Nothing was deleted.`,
+    );
+    process.exit(1);
+  }
 
   if (valid.length === 0) {
     console.error("No valid POIs to import.");

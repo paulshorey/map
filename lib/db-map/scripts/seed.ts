@@ -638,9 +638,9 @@ const FESTIVALS: NewPoi[] = [
 function isLocalDatabase(): boolean {
   try {
     const url = new URL(process.env.DB_MAP_URL ?? "");
-    // A `host` parameter overrides the URL's host when the driver connects.
+    // The driver takes the host from a `host` parameter, or from PGHOST when the URL has none.
     return (
-      ["localhost", "127.0.0.1", "[::1]", ""].includes(url.hostname) &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
       !url.searchParams.has("host")
     );
   } catch {
@@ -649,6 +649,12 @@ function isLocalDatabase(): boolean {
 }
 
 async function seed() {
+  const unknown = process.argv.slice(2).filter((arg) => arg !== "--allow-remote" && arg !== "--");
+  if (unknown.length > 0) {
+    // There is no preview mode: an ignored option would still replace the manual POIs.
+    console.error(`Unknown option: ${unknown.join(" ")}. The only option is --allow-remote.`);
+    process.exit(1);
+  }
   if (!isLocalDatabase() && !process.argv.includes("--allow-remote")) {
     console.error(
       "Refusing to seed sample POIs: DB_MAP_URL is not a local database. Sample places do not " +
