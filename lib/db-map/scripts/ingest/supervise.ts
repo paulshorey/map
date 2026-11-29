@@ -15,6 +15,7 @@ import {
   createJob,
   loadJob,
   saveJob,
+  serialWrites,
   listJobs,
   jobPath,
   atomicJson,
@@ -255,13 +256,15 @@ export function terminalOutcome(
   verified?: unknown,
 ) {
   // An operator stop or a signal to the supervisor asks the worker to pause; that is not a
-  // failure. A run that had already failed keeps its failure. Every other supervisor stop
-  // (a health diagnosis, a deadline, lost tracking) still needs a person.
-  if (stopReason)
-    return ["operator_stop", "supervisor_signal"].includes(stopReason) &&
-      status !== "failed"
-      ? "paused"
-      : "needs_attention";
+  // failure. A run that had already failed keeps its failure, and a signalled supervisor
+  // reports a pause only when the run is stored as paused: a worker that had to be killed,
+  // or whose run cannot be read, was not paused cleanly. Every other supervisor stop (a
+  // health diagnosis, a deadline, lost tracking) still needs a person.
+  if (stopReason === "operator_stop")
+    return status !== "failed" ? "paused" : "needs_attention";
+  if (stopReason === "supervisor_signal")
+    return status === "paused" ? "paused" : "needs_attention";
+  if (stopReason) return "needs_attention";
   if (code === 0 && status === "succeeded" && verified) return "succeeded";
   if (
     code === 2 &&
@@ -283,11 +286,7 @@ async function worker(id: string) {
   job.supervisor_pid = process.pid;
   job.supervisor_start = processStartIdentity();
   await saveJob(job);
-  let serial = Promise.resolve();
-  const persist = () => {
-    serial = serial.then(() => saveJob(job));
-    return serial;
-  };
+  const persist = serialWrites(() => saveJob(job));
   const child = await superviseProcess({
     command: process.execPath,
     args: ["--import", "tsx", RUN, ...job.argv],
@@ -381,7 +380,7 @@ async function worker(id: string) {
       };
     },
   });
-  await serial.catch(() => undefined);
+  await persist.settled();
   let dbEvidence = null,
     probeError: string | undefined;
   try {

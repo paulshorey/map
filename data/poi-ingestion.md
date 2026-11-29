@@ -617,8 +617,13 @@ a failure elsewhere) or when the execution aborts while the record is in flight.
   reason. An abort still fails the run once, for the abort's own cause.
 - A run paused on request (`pause_requested`, `SIGTERM`, `SIGINT`) is resumable without
   diagnosis. The import queue stops as `stopped`, not `needs_attention`, and `resume`
-  continues the same run after maintenance has ended. A pause at the run's own provider
-  caps or a `--stop-after` target still needs a decision.
+  continues the same run after maintenance has ended. The queue never resumes by itself a
+  run it watched being paused. A queue that is started on, or later reaches, a file whose
+  earlier full run is paused on request adopts that run and resumes it, because listing the
+  file asks for it to be imported; remove the file from the plan to keep it paused. A pause
+  at the run's own provider caps or a `--stop-after` target still needs a decision.
+- A supervisor that receives a signal reports `paused` only when the run is stored as
+  `paused`; a worker that had to be killed, or whose run cannot be read, is `needs_attention`.
 
 One failed heartbeat statement (a 10 s statement timeout on a busy database) is retried at
 the next beat; a second in a row, or any connection error, still ends the run.

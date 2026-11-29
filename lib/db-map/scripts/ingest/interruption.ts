@@ -55,6 +55,15 @@ export const isInterruption = (error: unknown, abort?: AbortSignal | null) =>
   interruption(error, abort) !== null;
 
 /**
+ * Whether an error that ended a whole run leaves it paused rather than failed: only a
+ * refused admission, and only while nothing has aborted the execution. An abort (a lost
+ * heartbeat, a scheduler or database failure) also stops admission, so a refusal can be the
+ * error that surfaces first; the run then still fails for the abort's own cause.
+ */
+export const pausesRun = (error: unknown, abort?: AbortSignal | null) =>
+  !abort?.aborted && interruption(error) === "stopped";
+
+/**
  * Stop reasons of a run or job that ended because someone or something asked it to stop:
  * `ingest:pause`, `ingest:control stop` and maintenance (`pause_requested`), a signal the
  * worker handled gracefully, or a supervisor stop. Such a run is paused and resumes from

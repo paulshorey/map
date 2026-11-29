@@ -548,6 +548,14 @@ export class Execution {
           target,
           interruption: interrupted,
           reason,
+          // What a cut-short record threw may be a failure of its own that the abort hid.
+          // It is kept here, in the private journal, and shows again when the record is
+          // retried on resume; the abort's cause itself is recorded once, on the execution.
+          error:
+            interrupted === "aborted" &&
+            error !== this.abortController.signal.reason
+              ? errorDetails(error)
+              : undefined,
         });
         await this.db
           .query(

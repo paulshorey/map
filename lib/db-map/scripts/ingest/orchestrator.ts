@@ -35,7 +35,7 @@ import {
   type ResolvedSourceFile,
 } from "./source-file.js";
 import { getExtractor } from "./sources.js";
-import { interruption } from "./interruption.js";
+import { pausesRun } from "./interruption.js";
 import type { RawRecord } from "./types.js";
 import { rebuildCanonicalPoi } from "./merge.js";
 
@@ -1606,6 +1606,9 @@ export async function runOrchestration(
         return result;
       },
     });
+    // A heartbeat lost as the last record finished stops the run like a pause would; it
+    // must end as the failure it is, not as a pause named heartbeat_failed.
+    ex.check();
     if (schedule.budget || schedule.partial || schedule.paused) {
       finalStatus = schedule.budget
         ? "waiting_budget"
@@ -1718,21 +1721,25 @@ export async function runOrchestration(
   } catch (error) {
     // A whole-run stage (consolidation) refused because the execution is stopping was
     // interrupted, not broken: the run pauses with the stop's own reason and resumes later.
-    // An abort is different: the run fails below for whatever aborted it.
-    if (interruption(error) === "stopped") {
+    const abort = ex.abortController.signal;
+    if (pausesRun(error, abort)) {
       finalStatus = "paused";
       reason = ex.stopReason || "interrupted";
       return;
     }
+    // An abort is different: the run fails for whatever aborted it, even when the error
+    // that surfaced is only a call the abort caused to be refused.
+    const failure =
+      abort.aborted && pausesRun(error) ? (abort.reason ?? error) : error;
     finalStatus = "failed";
-    const code = (error as { code?: string })?.code;
+    const code = (failure as { code?: string })?.code;
     // Deliberate stops keep their own name so status and the queue can tell them apart.
     reason =
       code === "provider_recovery_exhausted" || code === "systemic_unlocated"
         ? code
         : "stage_error";
-    await ex.finish("failed", reason, error);
-    throw error;
+    await ex.finish("failed", reason, failure);
+    throw failure;
   } finally {
     // Capture provenance can change without a rebuild (a reused observation repointed during
     // extraction), so every exit refreshes the review flags of the canonicals this run touched.
