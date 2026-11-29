@@ -1175,8 +1175,10 @@ interruption, and not quarantined as a record failure. A managed run fails with 
 `needs_attention` without resuming by itself. Find out why requests were failing before
 resuming: a new process starts counting from zero.
 
-It does not catch a loop whose requests keep succeeding. Finite `--max-llm-requests`,
-`--max-cost-usd` and `--geocode-limit` bound a run in that sense.
+It does not catch a loop whose requests keep succeeding, and a completion that arrives but
+fails the caller's validation counts as a success here. Finite `--max-llm-requests` and
+`--max-cost-usd` cap normalization requests and `--geocode-limit` caps geocoder calls;
+matching, description-fusion and embedding requests have no cap.
 
 Standalone `ingest:geocode` and `ingest:embed` also reject unknown or valueless flags, as
 `ingest:normalize`, `ingest:match` and `ingest:run` already did: a mistyped `--limit` stops the
