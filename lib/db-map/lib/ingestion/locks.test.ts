@@ -18,6 +18,7 @@ test("the migration lock shares its key with no other lock", () => {
     1,
     2,
     locks.INVENTORY_SCAN_LOCK,
+    locks.MATCH_GUARD_LOCK,
     locks.IMPORT_QUEUE_LOCK,
     locks.FULL_IMPORT_LOCK,
     locks.IMPORT_QUEUE_START_LOCK,
