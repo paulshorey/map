@@ -15,6 +15,15 @@ import {
   LOCATION_VERSION,
 } from "./location.js";
 import { recordLocations, writeRecordLocations } from "./record-locations.js";
+import {
+  CANONICAL_WRITER_LOCK,
+  INGEST_LOCK_NAMESPACE,
+  MATCH_GUARD_LOCK,
+  holdCanonicalWriters,
+  releaseCanonicalWriters,
+  releaseMatchGuard,
+  tryMatchGuard,
+} from "../../lib/ingestion/locks.js";
 
 const connection = process.env.MAP_LOCATION_ASSESSMENT_TEST_URL;
 test(
@@ -269,3 +278,213 @@ test(
     }
   },
 );
+
+const backendPid = async (client: pg.Client): Promise<number> =>
+  (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+
+/** Resolves once `waiter`'s backend is queued behind a lock that `holder`'s backend holds. */
+async function waitsFor(holder: pg.Client, holderPid: number, waiterPid: number): Promise<void> {
+  for (let attempt = 0; attempt < 400; attempt++) {
+    const { rows } = await holder.query(
+      "SELECT $1::int = ANY(pg_blocking_pids($2::int)) AS blocked",
+      [holderPid, waiterPid],
+    );
+    if (rows[0].blocked) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail("the expected session never waited for the lock");
+}
+
+test(
+  "only a second matcher trips the match guard; canonical writers and the matcher wait for each other per transaction",
+  { skip: !connection },
+  async () => {
+    const url = new URL(connection!);
+    assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+    assert.equal(url.pathname, "/map_location_assessment_test");
+    const matcher = new pg.Client({ connectionString: connection });
+    const other = new pg.Client({ connectionString: connection });
+    await matcher.connect();
+    await other.connect();
+    // Covers the session-level acquisitions too; a lock never granted fails the test.
+    await matcher.query("SET lock_timeout = '30s'");
+    await other.query("SET lock_timeout = '30s'");
+    const [matcherPid, otherPid] = [await backendPid(matcher), await backendPid(other)];
+    const writerLock = (client: pg.Client) =>
+      client.query("SELECT pg_advisory_xact_lock($1::bigint)", [CANONICAL_WRITER_LOCK]);
+    // A lock that is never granted fails the test instead of hanging it.
+    const begin = async (client: pg.Client, lockTimeout: string) => {
+      await client.query("BEGIN");
+      await client.query(`SET LOCAL lock_timeout = '${lockTimeout}'`);
+    };
+    try {
+      // Another process is mid-way through a canonical transaction (a review-flag refresh, say).
+      await begin(other, "30s");
+      await writerLock(other);
+      assert.equal(await tryMatchGuard(matcher), true, "a canonical writer is not a second matcher");
+      assert.equal(await tryMatchGuard(other), false, "a second matcher still fails fast");
+
+      // The matcher's own transaction waits for that writer instead of failing.
+      await begin(matcher, "30s");
+      let acquired = false;
+      const waiting = writerLock(matcher).then(() => {
+        acquired = true;
+      });
+      await waitsFor(other, otherPid, matcherPid);
+      assert.equal(acquired, false, "the matcher waits while the other transaction is open");
+      await other.query("COMMIT");
+      await waiting;
+      await matcher.query("COMMIT");
+
+      // Between the matcher's transactions, other writers are not held up by its guard.
+      await begin(other, "2s");
+      await writerLock(other);
+      await other.query("COMMIT");
+
+      // A consolidation sweep holds the writer lock in its session: its own transactions
+      // still take the transaction lock, and other writers wait until the sweep releases it.
+      await holdCanonicalWriters(matcher);
+      await begin(matcher, "2s");
+      await writerLock(matcher);
+      await matcher.query("COMMIT");
+      await begin(other, "30s");
+      let wrote = false;
+      const writing = writerLock(other).then(() => {
+        wrote = true;
+      });
+      await waitsFor(matcher, matcherPid, otherPid);
+      assert.equal(wrote, false, "the sweep keeps writers out between its transactions");
+      await releaseCanonicalWriters(matcher);
+      await writing;
+      await other.query("COMMIT");
+
+      await releaseMatchGuard(matcher);
+      assert.equal(await tryMatchGuard(other), true, "the guard is free once the matcher releases it");
+      await releaseMatchGuard(other);
+    } finally {
+      await matcher.end();
+      await other.end();
+    }
+  },
+);
+
+test("recluster, consolidation and orphan GC take the canonical writer lock before they touch canonicals", async () => {
+  const stop = new Error("stop at the first statement that touches canonicals");
+  const run = async (
+    phase: { recluster?: boolean; consolidate?: boolean; gcOrphans?: boolean },
+    failing?: string,
+  ) => {
+    const statements: string[] = [];
+    let destroyed: unknown;
+    const client = {
+      async query(text: string, params?: unknown[]) {
+        const sql = text.replace(/\s+/g, " ").trim();
+        statements.push(
+          /canonical_pois|research_pois/.test(sql)
+            ? "canonicals"
+            : params
+              ? `${sql} ${JSON.stringify(params)}`
+              : sql,
+        );
+        if (failing && sql.startsWith(failing)) throw new Error("connection lost");
+        if (statements.at(-1) === "canonicals") throw stop;
+        return { rows: [{ locked: true }], rowCount: 0 };
+      },
+      release(destroy?: unknown) {
+        destroyed = destroy;
+      },
+    };
+    await assert.rejects(
+      runMatch(
+        { connect: async () => client } as unknown as Pool,
+        {
+          // A record scope skips the startup banner; consolidateOnly skips the match loop.
+          recordId: randomUUID(),
+          dryRun: true,
+          noLlm: true,
+          recluster: !!phase.recluster,
+          gcOrphans: !!phase.gcOrphans,
+          consolidate: !!phase.consolidate,
+          consolidateOnly: true,
+          tHigh: 0.9,
+          tLow: 0.5,
+        },
+        { requested: false, count: 0 },
+      ),
+      stop,
+    );
+    return { statements, destroyed };
+  };
+  const guardKey = JSON.stringify([INGEST_LOCK_NAMESPACE, MATCH_GUARD_LOCK]);
+  const writerKey = JSON.stringify([CANONICAL_WRITER_LOCK]);
+  const guard = `SELECT pg_try_advisory_lock($1, $2) AS locked ${guardKey}`;
+  const unguard = `SELECT pg_advisory_unlock($1, $2) ${guardKey}`;
+  const inTransaction = [
+    guard,
+    "BEGIN",
+    `SELECT pg_advisory_xact_lock($1) ${writerKey}`,
+    "canonicals",
+    "ROLLBACK",
+    unguard,
+  ];
+  assert.deepEqual(await run({ recluster: true }), { statements: inTransaction, destroyed: false });
+  assert.deepEqual(await run({ gcOrphans: true }), { statements: inTransaction, destroyed: false });
+  const sweep = [
+    guard,
+    `SELECT pg_advisory_lock($1::bigint) ${writerKey}`,
+    "canonicals",
+    `SELECT pg_advisory_unlock($1::bigint) ${writerKey}`,
+    unguard,
+  ];
+  assert.deepEqual(await run({ consolidate: true }), { statements: sweep, destroyed: false });
+  // A session lock that cannot be released leaves with its connection, not back to the pool.
+  assert.deepEqual(await run({ consolidate: true }, "SELECT pg_advisory_unlock($1::bigint)"), {
+    statements: sweep,
+    destroyed: true,
+  });
+  assert.equal((await run({ gcOrphans: true }, "SELECT pg_advisory_unlock($1, $2)")).destroyed, true);
+  // A failed acquisition may still be granted by the server: that connection is closed too.
+  const lost = new Error("connection lost");
+  const statements: string[] = [];
+  let destroyed: unknown;
+  await assert.rejects(
+    runMatch(
+      {
+        connect: async () => ({
+          async query(text: string) {
+            statements.push(text);
+            if (text.includes("pg_advisory_lock(")) throw lost;
+            return { rows: [{ locked: true }], rowCount: 0 };
+          },
+          release(destroy?: unknown) {
+            destroyed = destroy;
+          },
+        }),
+      } as unknown as Pool,
+      {
+        recordId: randomUUID(),
+        dryRun: true,
+        noLlm: true,
+        recluster: false,
+        gcOrphans: false,
+        consolidate: true,
+        consolidateOnly: true,
+        tHigh: 0.9,
+        tLow: 0.5,
+      },
+      { requested: false, count: 0 },
+    ),
+    lost,
+  );
+  assert.deepEqual(
+    statements,
+    [
+      "SELECT pg_try_advisory_lock($1, $2) AS locked",
+      "SELECT pg_advisory_lock($1::bigint)",
+      "SELECT pg_advisory_unlock($1::bigint)",
+      "SELECT pg_advisory_unlock($1, $2)",
+    ],
+    "the writer lock is released even though its acquisition failed",
+  );
+  assert.equal(destroyed, false, "that release succeeded, so the session holds nothing");
+});
