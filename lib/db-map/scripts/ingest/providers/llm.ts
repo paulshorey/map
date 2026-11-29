@@ -277,7 +277,7 @@ async function completeChatUncontrolled(
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     // Outside the try: a guard stop is not a network error and is never retried.
-    const ticket = providerGuard.admit("fireworks", [{ request }]);
+    const ticket = providerGuard.admit("fireworks");
     const controller = new AbortController();
     const timeout = setTimeout(
       () => controller.abort(),

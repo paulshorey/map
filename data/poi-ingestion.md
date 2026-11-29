@@ -1154,45 +1154,29 @@ lookup and import the file again as a new run.
 
 ## Provider runaway guard
 
-Full imports run without a spending allowance, so a retry storm or a loop could otherwise
-keep paying for requests that achieve nothing. The guard
+Full imports run without a spending allowance, so a retry storm or a failing loop could
+otherwise keep paying for requests that achieve nothing. The guard
 ([`provider-guard.ts`](../lib/db-map/scripts/ingest/provider-guard.ts)) sits in the three
 provider adapters (Fireworks, Jina, LocationIQ), immediately before every HTTP request, in
-managed runs and standalone stage commands alike. A healthy import of any size never reaches
-it. It keeps its counts in memory, per process:
+managed runs and standalone stage commands alike.
 
-| Rule | Stops the process when | Applies to | Default | Variable (`0` disables) |
-| --- | --- | --- | --- | --- |
-| `failure_streak` | this many requests in a row to one provider ended without a usable answer | every process | 500 | `INGEST_PROVIDER_GUARD_FAILURE_STREAK` |
-| `repeated_request` | one record has already had the identical request answered this many times | record tasks of a managed run | 10 | `INGEST_PROVIDER_GUARD_REPEATED_REQUEST` |
-| `record_requests` | one record-stage attempt has sent this many requests | record tasks of a managed run | 200 | `INGEST_PROVIDER_GUARD_RECORD_REQUESTS` |
+It has one rule: after 500 requests in a row to one provider have ended without a usable
+answer, the process sends nothing more. Any usable answer resets the count to zero, so it only
+grows while nothing is working and a healthy import never reaches it. A geocoder "no match" or
+"invalid request" is an answer about that query; a daily-quota stop, an aborted request and a
+request that was never sent count for nothing. Bounded managed recovery sends at most about
+190 failed requests during an outage. `INGEST_PROVIDER_GUARD_FAILURE_STREAK` changes the
+limit; `0` disables the guard.
 
-The failure count resets to zero on every usable answer, so it only grows while nothing is
-working. A geocoder "no match" or "invalid request" is an answer about that query; a
-daily-quota stop, an aborted request and a request that was never sent count for nothing.
-Bounded managed recovery sends at most six requests per record during an outage (about 190
-across a full embed stage), which stays below the default.
+A trip throws `ProviderRunawayError` before the request is sent, and the guard stays tripped
+for the rest of that process. It is not retried, not treated as a provider outage or an
+interruption, and not quarantined as a record failure. A managed run fails with stop reason
+`provider_runaway_guard`, the remaining records stay pending, and the import queue reports
+`needs_attention` without resuming by itself. Find out why requests were failing before
+resuming: a new process starts counting from zero.
 
-Requests are compared only within one record. Different records legitimately send identical
-requests (same-named places embed the same text; each member that joins a canonical re-fuses
-the same descriptions), so that is never treated as a repeat. Standalone stage commands and
-whole-run stages such as consolidation have no record to count against: there only the failure
-streak applies, together with the command's own limits.
-
-A trip throws `ProviderRunawayError` before the request is sent; nothing is charged for it,
-and the guard stays tripped, refusing every later provider request in that process. It is not
-retried, not treated as a provider outage or an interruption, and not quarantined as a record
-failure. A managed run fails with stop reason `provider_runaway_guard`, the remaining records
-stay pending, and the import queue reports `needs_attention` without resuming by itself.
-Diagnose why requests failed or repeated (`ingest:status`, the provider-call history, the
-journal) before resuming: a resumed or restarted process starts counting from zero, so
-resuming without a fix spends the same requests again. Raise a limit only for a workload that
-legitimately needs it, and say why.
-
-What it does not catch: a loop that keeps receiving usable answers outside a record task, and
-a loop whose cycle is longer than the 100,000 answered requests it remembers. A model answer
-that is well-formed but fails validation counts as usable here; managed runs stop on ten
-consecutive validation failures instead.
+It does not catch a loop whose requests keep succeeding. Finite `--max-llm-requests`,
+`--max-cost-usd` and `--geocode-limit` bound a run in that sense.
 
 Standalone `ingest:geocode` and `ingest:embed` also reject unknown or valueless flags, as
 `ingest:normalize`, `ingest:match` and `ingest:run` already did: a mistyped `--limit` stops the

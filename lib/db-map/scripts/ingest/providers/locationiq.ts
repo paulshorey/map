@@ -118,7 +118,7 @@ export async function geocode(
     // database, and the guard may have stopped the process meanwhile; a daily-quota refusal
     // must not count as a request either. A refused request gives its reserved slot back.
     try {
-      ticket = providerGuard.admit(PROVIDER, [{ request: { query, countryCode } }]);
+      ticket = providerGuard.admit(PROVIDER);
     } catch (stop) {
       await release().catch(() => undefined);
       throw stop;

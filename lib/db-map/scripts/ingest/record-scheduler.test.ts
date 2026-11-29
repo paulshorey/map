@@ -250,7 +250,7 @@ test("repeated record failures trip a systemic circuit breaker before draining a
 
 test("a provider runaway guard stop ends the run at once, with nothing quarantined", async () => {
   const f = fixture(Array.from({ length: 30 }, (_, i) => `record-${i}`));
-  const stop = new ProviderRunawayError("fireworks", "failure_streak", 500, 500);
+  const stop = new ProviderRunawayError("fireworks", 500, 500);
   await assert.rejects(
     runRecordScheduler({
       ...f,

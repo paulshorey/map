@@ -46,14 +46,7 @@ export async function embedTexts(
   let responseHeaders: Headers | undefined, responseStatus: number | undefined;
   let ticket: ProviderRequestTicket | undefined;
   try {
-    // Each text is one record's work; a batch may be flushed from another record's context.
-    ticket = providerGuard.admit(
-      "jina",
-      texts.map((text, i) => ({
-        request: { model, dim, text },
-        ...(contexts ? { context: contexts[i] ?? null } : {}),
-      })),
-    );
+    ticket = providerGuard.admit("jina");
     try {
       res = await fetch(BASE_URL, {
         method: "POST",
