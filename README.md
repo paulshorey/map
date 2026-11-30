@@ -50,6 +50,8 @@ A multi-provider interactive map application built with React, MapLibre GL JS, a
 pnpm install
 ```
 
+Run `pnpm test` from the repository root to check the unit tests and shell fixtures.
+
 ### 2. Set up the database
 
 ```bash
@@ -166,7 +168,6 @@ recovery steps. Agents should follow the repository's
 
 | Command                    | Description                                        |
 | -------------------------- | -------------------------------------------------- |
-| `pnpm test`                | Run every unit test (no database or provider)      |
 | `pnpm db:migrate`          | Apply pending migrations                           |
 | `pnpm db:migrate:baseline` | Mark baseline migration applied (legacy DBs)       |
 | `pnpm db:verify`           | Migrate, regenerate types/contracts, assert schema |
