@@ -6,11 +6,11 @@ the names of variables whose values remain stored in Railway with `preserve()`.
 
 | Environment  | Service    | Git branch | Environment ID                         |
 | ------------ | ---------- | ---------- | -------------------------------------- |
-| `dev`        | `apps/map` | `main`     | `01e37c22-5804-4b63-80a3-5d00255951e4` |
+| `dev`        | `map`      | `main`     | `01e37c22-5804-4b63-80a3-5d00255951e4` |
 | `production` | `map`      | `prod`     | `a77c64bc-8e82-46b7-8634-7b72453ebfd8` |
 
-The definition uses `ctx.isEnvironment("production")` for the service name and
-branch. All other declared behavior is shared.
+Both environments use the `map` service. The environment ID selects the branch, domains,
+backup bucket and pre-deploy settings. The local CLI can plan by ID without an environment name.
 
 Railway Infrastructure as Code (IaC) is applied configuration. Railway does not
 load this TypeScript file as part of an ordinary GitHub deployment. The Railway CLI
@@ -75,9 +75,7 @@ first preserve the current file, inspect the live JSON export, then reconcile al
 resources and variables. A whole-project IaC apply treats an omitted managed resource
 or variable as a deletion.
 
-Plan first. The current default dev graph has a destructive-plan blocker documented
-below; do not apply it until that graph is reconciled. For a reviewed, authorized
-configuration change:
+Plan each environment by ID before applying a reviewed configuration change.
 
 ```bash
 pnpm railway:config:check
@@ -91,7 +89,7 @@ destructive operations before applying. The final plan must report that Railway 
 already up to date. Then verify the new deployment and:
 
 ```bash
-curl --fail --show-error https://appsmap-dev-cb30.up.railway.app/api/health
+curl --fail --show-error https://dev.festival.earth/api/health
 ```
 
 Direct local apply is reserved for the initial CI bootstrap and deliberate recovery.
@@ -129,12 +127,9 @@ guard. Automatic applies use `confirm-destructive: false`; a merge cannot approv
 resource deletion. Reconcile a destructive plan before merging rather than enabling
 destructive confirmation.
 
-The default Map/dev definition is not safe to apply to the current live graph:
-it proposes creating `apps/map`, deleting `map`, and deleting the existing `DB_MAP`
-database and `Postgres-PITR` bucket. Reconcile application identity and database/bucket
-ownership in a reviewed infrastructure change before merging an IaC plan against
-that environment. The Experimental partial also proposes creating `apps/map`; that is a
-provisioning change requiring review, not a credential verification no-op.
+The Map definition includes the deployed application, `DB_MAP`, its PostgreSQL volume,
+and the dev-only `Postgres-PITR` bucket. Older branches can still propose deleting these
+resources. Refresh their base and review a new pinned plan before merging.
 
 Fork pull requests are skipped because GitHub does not expose repository secrets to
 fork workflows. The Railway GitHub App and `id-token: write` let plans post under the
@@ -163,7 +158,7 @@ Railway project settings currently use:
 | Bot PR Environments     | Enabled |
 
 Opening an eligible PR clones `dev`, including its preserved variables, and creates
-an isolated environment. Watch paths in `railway.ts` limit the `apps/map` preview to
+an isolated environment. Watch paths in `railway.ts` limit the `map` preview to
 changes affecting the app, its shared libraries, or workspace configuration. Railway
 deletes the environment when the PR closes.
 
@@ -180,12 +175,12 @@ only to Railway's supported bot identities.
 
 | Setting            | Dev                                   | Production                            |
 | ------------------ | ------------------------------------- | ------------------------------------- |
-| Service            | `apps/map`                            | `map`                                 |
+| Service            | `map`                                 | `map`                                 |
 | Source             | `paulshorey/map`, branch `main`       | `paulshorey/map`, branch `prod`       |
 | Root directory     | unset; build from monorepo root       | unset; build from monorepo root       |
 | Builder            | Railpack                              | Railpack                              |
 | Build              | `pnpm --filter ./apps/map build`      | `pnpm --filter ./apps/map build`      |
-| Pre-deploy         | `pnpm --filter @lib/db-map db:migrate:deploy` | `pnpm --filter @lib/db-map db:migrate:deploy` |
+| Pre-deploy         | `pnpm --filter @lib/db-map db:migrate:deploy` | Deferred pending dev validation |
 | Start              | `pnpm --filter ./apps/map start`      | `pnpm --filter ./apps/map start`      |
 | Watch paths        | app, shared libs, workspace manifests | app, shared libs, workspace manifests |
 | Healthcheck        | `/api/health`, 30 seconds             | `/api/health`, 30 seconds             |
@@ -193,7 +188,7 @@ only to Railway's supported bot identities.
 
 Health endpoints:
 
-- dev: `https://appsmap-dev-cb30.up.railway.app/api/health`
+- dev: `https://dev.festival.earth/api/health`
 - production: `https://map-production-5966.up.railway.app/api/health`
 
 The pre-deploy command applies pending database migrations before a new deployment
@@ -203,10 +198,9 @@ keeps serving. It refuses to run while an ingestion worker is active. See
 [migrations](../lib/db-map/migrations/README.md). Apply this setting to production only
 after `prod` contains the `db:migrate:deploy` script, or its deployments will fail.
 
-As planned on 2026-11-28, merging applies the pre-deploy command to Experimental/dev
-`apps/map` only, where it skips because that service has no `DB_MAP_URL`. Map/dev `map`,
-which uses the shared ingestion database, receives it only after the destructive-plan
-blocker above is reconciled.
+The dev plan adds the migration command to Map/dev. The separate Experimental/dev
+`apps/map` service skips migrations when it has no `DB_MAP_URL`. Map/production
+promotion is deferred until dev validation is complete.
 
 The app start script binds to Railway's `PORT`. Generated Railway domains and platform
 defaults are omitted from the authoring file as recommended by Railway's importer.
