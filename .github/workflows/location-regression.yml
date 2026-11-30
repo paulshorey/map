@@ -46,6 +46,7 @@ jobs:
           node-version: "24"
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm --filter @lib/db-map exec tsx --test lib/ingestion/locks.test.ts
       - run: pnpm --filter @lib/db-map db:migrate
       - run: pnpm --filter @lib/db-map check-types
       - run: pnpm --filter @lib/db-map ingest:test-location-assessment

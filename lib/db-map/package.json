@@ -24,6 +24,7 @@
     "db:schema:snapshot": "bash scripts/snapshot-schema.sh",
     "db:types:generate": "node scripts/generate-types.mjs",
     "db:migrate": "node scripts/migrate.mjs",
+    "db:migrate:deploy": "node scripts/migrate.mjs --deploy",
     "db:verify": "node scripts/verify-contract.mjs",
     "db:migrate:baseline": "node scripts/baseline.mjs",
     "db:migration:new": "node scripts/new-migration.mjs",
