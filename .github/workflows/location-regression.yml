@@ -47,6 +47,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm --filter @lib/db-map db:migrate
+      - run: pnpm --filter @lib/db-map db:test-manual-pois:integration
       - run: pnpm --filter @lib/db-map check-types
       - run: pnpm --filter @lib/db-map ingest:test-location-assessment
       - run: pnpm --filter @lib/db-map ingest:test-location-assessment:integration

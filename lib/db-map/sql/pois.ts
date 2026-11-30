@@ -90,8 +90,8 @@ function assertCompleteReplacement(pois: NewPoi[], failed: InsertFailure[]): voi
  * Delete the POIs these direct-import tools created (`origin = 'manual'`), and nothing else.
  * The label alone is not proof: the pipeline can match records to a manual POI and rebuild it,
  * and the migration that added `origin` marked every POI without an active match as manual.
- * The whole replacement is therefore refused while any manual POI is matched, was built by
- * the pipeline, or is part of a redirect.
+ * The whole replacement is therefore refused while pipeline decisions, memberships, records, builds or redirects
+ * reference any manual POI.
  */
 async function deleteManualPois(
   client: PoolClient,
@@ -108,7 +108,10 @@ async function deleteManualPois(
      FROM canonical_pois p
      WHERE p.origin = 'manual'
        AND (EXISTS (SELECT 1 FROM research_canonical_memberships m
-                    WHERE m.canonical_poi_id = p.id AND m.active)
+                    WHERE m.canonical_poi_id = p.id)
+         OR EXISTS (SELECT 1 FROM research_match_decisions d WHERE d.candidate_poi_id = p.id)
+         OR EXISTS (SELECT 1 FROM research_consolidation_decisions d
+                    WHERE p.id IN (d.canonical_a, d.canonical_b))
          OR EXISTS (SELECT 1 FROM research_pois r WHERE r.canonical_poi_id = p.id)
          OR EXISTS (SELECT 1 FROM canonical_poi_builds b WHERE b.canonical_poi_id = p.id)
          OR EXISTS (SELECT 1 FROM canonical_poi_redirects d
@@ -119,7 +122,7 @@ async function deleteManualPois(
   if (linked.rows[0]) {
     const names = linked.rows.map((row) => `"${row.name}"`).join(", ");
     throw new Error(
-      `Refusing to replace manual POIs: the ingestion pipeline has matched, built or redirected ` +
+      `Refusing to replace manual POIs: ingestion history references ` +
         `${linked.rows[0].total} of the ${manual} ` +
         `(${names}${linked.rows[0].total > linked.rows.length ? ", ..." : ""}). ` +
         `Deleting them would delete pipeline output. Nothing was deleted. ` +

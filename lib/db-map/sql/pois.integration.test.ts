@@ -127,7 +127,7 @@ test("a replacement that cannot insert every POI deletes nothing", { skip }, asy
   assert.deepEqual(await names("manual"), before);
 });
 
-test("replacement is refused, deleting nothing, while the pipeline has matched, built or redirected a manual POI", { skip }, async () => {
+test("replacement is refused, deleting nothing, while a manual POI has ingestion history", { skip }, async () => {
   await insertPois(pool, [poi("touched")], { log: () => {} });
   const touched = (
     await pool.query("SELECT id FROM canonical_pois WHERE name = $1", [`${tag} touched`])
@@ -151,7 +151,7 @@ test("replacement is refused, deleting nothing, while the pipeline has matched, 
   const before = await names("manual");
 
   // Each link on its own is pipeline output that deleting the manual POI would cascade away
-  // or orphan. A retired membership is not: it stays in place and must not block.
+  // or orphan, including decisions and memberships from earlier matches.
   const links: Array<[link: string, add: string, undo: string, params: unknown[]]> = [
     [
       "linked research record",
@@ -166,6 +166,27 @@ test("replacement is refused, deleting nothing, while the pipeline has matched, 
       `UPDATE research_canonical_memberships SET active = false, retired_at = now()
        WHERE research_poi_id = $1 AND canonical_poi_id = $2`,
       [record, touched],
+    ],
+    [
+      "retired membership",
+      `UPDATE research_canonical_memberships SET active = false, retired_at = now()
+       WHERE research_poi_id = $1 AND canonical_poi_id = $2`,
+      "DELETE FROM research_canonical_memberships WHERE research_poi_id = $1 AND canonical_poi_id = $2",
+      [record, touched],
+    ],
+    [
+      "rejected match candidate",
+      `INSERT INTO research_match_decisions(research_id, candidate_poi_id, decision, method)
+       VALUES($1, $2, 'new', 'auto')`,
+      "DELETE FROM research_match_decisions WHERE research_id = $1 AND candidate_poi_id = $2",
+      [record, touched],
+    ],
+    [
+      "rejected consolidation",
+      `INSERT INTO research_consolidation_decisions(canonical_a, canonical_b, same_place)
+       VALUES(least($1::uuid, $2::uuid), greatest($1::uuid, $2::uuid), false)`,
+      "DELETE FROM research_consolidation_decisions WHERE canonical_a = least($1::uuid, $2::uuid) AND canonical_b = greatest($1::uuid, $2::uuid)",
+      [touched, pipeline],
     ],
     [
       "canonical build",
@@ -191,7 +212,7 @@ test("replacement is refused, deleting nothing, while the pipeline has matched, 
     await pool.query(add, params);
     await assert.rejects(
       insertPois(pool, [poi("never inserted")], { replaceManual: true, log: () => {} }),
-      /Refusing to replace manual POIs: the ingestion pipeline has matched, built or redirected 1 of the \d+ .*Nothing was deleted/,
+      /Refusing to replace manual POIs: ingestion history references 1 of the \d+ .*Nothing was deleted/,
       link,
     );
     assert.deepEqual(await names("manual"), before, link);

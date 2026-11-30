@@ -2,7 +2,7 @@
  * Import POIs from a KML file (e.g. exported from Google Maps "My Maps").
  *
  * Usage:
- *   pnpm db:import:kml <file.kml> [--category "Flying Site"] [--replace-manual] [--dry-run]
+ *   pnpm db:import:kml <file.kml> [--category "Free Flight"] [--replace-manual] [--dry-run]
  *
  * Options:
  *   --category <name>   Override category for all imported POIs (default: uses KML folder name or "Uncategorized")
@@ -72,7 +72,7 @@ function parseArgs() {
     process.exit(1);
   }
 
-  return { filePath: resolve(filePath), category, replaceManual, dryRun };
+  return { filePath: resolve(process.env.MAP_IMPORT_CWD ?? process.cwd(), filePath), category, replaceManual, dryRun };
 }
 
 function stripCdata(text: unknown): string {
@@ -83,10 +83,11 @@ function stripCdata(text: unknown): string {
 function parseCoordinates(coordStr: string): { lng: number; lat: number } | null {
   const cleaned = coordStr.trim();
   const parts = cleaned.split(",");
-  if (parts.length < 2) return null;
+  if (parts.length < 2 || parts.length > 3) return null;
+  if (!parts.every((part) => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(part.trim()))) return null;
 
-  const lng = parseFloat(parts[0]!);
-  const lat = parseFloat(parts[1]!);
+  const lng = Number(parts[0]);
+  const lat = Number(parts[1]);
 
   if (isNaN(lng) || isNaN(lat)) return null;
   if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
@@ -237,6 +238,7 @@ async function main() {
 
   const parser = new XMLParser({
     ignoreAttributes: false,
+    removeNSPrefix: true,
     attributeNamePrefix: "@_",
     textNodeName: "#text",
     cdataPropName: false,

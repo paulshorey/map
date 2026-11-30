@@ -3,7 +3,7 @@
  * that convert unstructured text into the structured NewPoi[] format.
  *
  * Usage:
- *   pnpm db:import:json <file.json> [--category "Flying Site"] [--replace-manual] [--dry-run]
+ *   pnpm db:import:json <file.json> [--category "Free Flight"] [--replace-manual] [--dry-run]
  *
  * The JSON file must contain an array of objects matching the NewPoi schema:
  *   [
@@ -103,7 +103,7 @@ function parseArgs() {
     process.exit(1);
   }
 
-  return { filePath: resolve(filePath), category, replaceManual, dryRun };
+  return { filePath: resolve(process.env.MAP_IMPORT_CWD ?? process.cwd(), filePath), category, replaceManual, dryRun };
 }
 
 function validatePoi(obj: unknown, index: number, defaultCategory?: string): { poi?: NewPoi; error?: ValidationError } {

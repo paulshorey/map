@@ -9,7 +9,7 @@ Every POI must conform to the `NewPoi` interface (defined in `lib/db-map/sql/poi
 ```typescript
 interface NewPoi {
   name: string; // required - display name
-  category: string; // required - e.g. "Park", "Flying Site", "Restaurant"
+  category: string; // required - e.g. "Park", "Free Flight", "Restaurant"
   lng: number; // required - longitude (-180 to 180)
   lat: number; // required - latitude (-90 to 90)
   description?: string; // optional - longer text about the place
@@ -36,10 +36,10 @@ Use this when you have a `.kml` file exported from Google Maps "My Maps", Google
 
 ```bash
 # From the repo root:
-pnpm db:import:kml path/to/file.kml --category "Flying Site"
+pnpm db:import:kml path/to/file.kml --category "Free Flight"
 
 # Or from the lib/db-map directory:
-pnpm db:import:kml ../../poi-usa/ushpa-sites.kml --category "Flying Site"
+pnpm db:import:kml ../../data/poi-ideas/flying_site_data/ushpa-sites.kml --category "Free Flight"
 ```
 
 ### Options
@@ -56,19 +56,19 @@ pnpm db:import:kml ../../poi-usa/ushpa-sites.kml --category "Flying Site"
 2. Finds all `<Placemark>` elements with `<Point>` coordinates
 3. Extracts name, description, coordinates, and any ExtendedData fields
 4. Maps ExtendedData fields like "Chapter Website" → `website`, "Location City"/"Location State" → `address`
-5. Inserts valid POIs in batches of 500
+5. Inserts valid POIs in one transaction
 
 ### Example
 
 ```bash
 # Preview what will be imported:
-pnpm db:import:kml poi-usa/ushpa-sites.kml --category "Flying Site" --dry-run
+pnpm db:import:kml data/poi-ideas/flying_site_data/ushpa-sites.kml --category "Free Flight" --dry-run
 
 # Import, appending to existing data:
-pnpm db:import:kml poi-usa/ushpa-sites.kml --category "Flying Site"
+pnpm db:import:kml data/poi-ideas/flying_site_data/ushpa-sites.kml --category "Free Flight"
 
 # Import, replacing every directly inserted (manual) POI:
-pnpm db:import:kml poi-usa/ushpa-sites.kml --category "Flying Site" --replace-manual
+pnpm db:import:kml data/poi-ideas/flying_site_data/ushpa-sites.kml --category "Free Flight" --replace-manual
 ```
 
 ---
@@ -85,7 +85,7 @@ The file must be a JSON array of `NewPoi` objects:
 [
   {
     "name": "Tiger Mountain State Forest",
-    "category": "Flying Site",
+    "category": "Free Flight",
     "lng": -121.9975,
     "lat": 47.4628,
     "description": "Paragliding and hang gliding launch. West-facing. 1500ft AGL. Requires USHPA H3+ rating.",
@@ -95,7 +95,7 @@ The file must be a JSON array of `NewPoi` objects:
   },
   {
     "name": "Blanchard Mountain",
-    "category": "Flying Site",
+    "category": "Free Flight",
     "lng": -122.4125,
     "lat": 48.585,
     "description": "Ridge soaring site. South-facing launch. Best in spring/summer thermals.",
@@ -111,7 +111,7 @@ The file must be a JSON array of `NewPoi` objects:
 pnpm db:import:json path/to/pois.json
 
 # Specify category for all items (items can omit "category" in the JSON):
-pnpm db:import:json path/to/pois.json --category "Flying Site"
+pnpm db:import:json path/to/pois.json --category "Free Flight"
 
 # Preview only (no database write):
 pnpm db:import:json path/to/pois.json --dry-run
@@ -139,7 +139,7 @@ Here's a prompt template you can give an AI agent:
 > ```typescript
 > interface NewPoi {
 >   name: string; // required
->   category: string; // required (pick the best fit from: Park, Historic Site, Museum, Viewpoint, Restaurant, Shop, Cafe, Beach, Trail, Flying Site)
+>   category: string; // required (pick the best fit from: Park, Historic Site, Museum, Viewpoint, Restaurant, Shop, Cafe, Beach, Trail, Free Flight)
 >   lng: number; // required, longitude
 >   lat: number; // required, latitude
 >   description?: string;
@@ -157,7 +157,7 @@ Here's a prompt template you can give an AI agent:
 > Then run: `pnpm db:import:json import-data/my-import.json --dry-run`
 >
 > If all items share the same category, you can omit `category` from the JSON and use the flag instead:
-> `pnpm db:import:json import-data/my-import.json --category "Flying Site" --dry-run`
+> `pnpm db:import:json import-data/my-import.json --category "Free Flight" --dry-run`
 >
 > If the dry-run looks correct, run without `--dry-run` to save to the database.
 
@@ -169,7 +169,7 @@ Here's a prompt template you can give an AI agent:
 - **Coordinates**: If your source text doesn't include lat/lng, the AI can look them up by place name. Tell it to be precise (6 decimal places).
 - **Validation**: The import script validates every entry. If coordinates are missing or names are empty, those entries are skipped with a clear error message. Always use `--dry-run` first.
 - **Incremental imports**: By default, new POIs are _appended_ (no `--replace-manual`). You can safely import multiple batches without losing existing data.
-- **What `--replace-manual` deletes**: only POIs these direct tools inserted (`origin = 'manual'`): the sample seed and earlier KML/JSON imports. POIs built by the ingestion pipeline are never deleted. The import is refused, with nothing deleted, while the pipeline has matched, built or redirected any manual POI, when the file has no POIs, or when any entry in it cannot be imported (a failed validation, a skipped placemark, an unknown category). The deletion and the inserts are one transaction.
+- **What `--replace-manual` deletes**: only POIs these direct tools inserted (`origin = 'manual'`): the sample seed and earlier KML/JSON imports. POIs built by the ingestion pipeline are never deleted. The import is refused, with nothing deleted, while ingestion records, memberships, decisions, builds or redirects reference any manual POI, when the file has no POIs, or when any entry in it cannot be imported (a failed validation, a skipped placemark, an unknown category). The deletion and the inserts are one transaction.
 - **Deduplication**: The import scripts do not deduplicate by name. If you import the same file twice, you'll get duplicate entries. Use `--replace-manual` to start over.
 
 ---

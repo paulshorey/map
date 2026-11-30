@@ -51,7 +51,7 @@ If `category` is missing from all items, the `--category` CLI flag can supply it
 
 ### Categories
 
-Known categories: `Park`, `Historic Site`, `Museum`, `Viewpoint`, `Restaurant`, `Shop`, `Cafe`, `Beach`, `Trail`, `Flying Site`, `Hostel`
+Known categories: `Park`, `Historic Site`, `Museum`, `Viewpoint`, `Restaurant`, `Shop`, `Cafe`, `Beach`, `Trail`, `Free Flight`, `Hostel`
 
 New categories are allowed when none of these fit.
 
@@ -120,7 +120,7 @@ If `Failed validation` > 0, the script lists each invalid item with specific rea
 For `.kml` files from Google Maps "My Maps":
 
 ```bash
-pnpm db:import:kml /workspace/path/to/file.kml --category "Flying Site" --dry-run
+pnpm db:import:kml /workspace/path/to/file.kml --category "Free Flight" --dry-run
 ```
 
 ## Reference Files
