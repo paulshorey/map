@@ -38,7 +38,7 @@ domains, volumes, databases, and current deployment failure.
 
 Do not assume a service has the same name in every environment. If live environments
 use distinct service resources, encode both the service name and source branch through
-`ctx.isEnvironment(name)` and verify the plan maps to the existing resources rather
+the verified environment ID and verify the plan maps to the existing resources rather
 than creating replacements.
 
 On Paul’s Mac, local agents use `RAILWAY_API_TOKEN` exported from `~/.secrets.sh`.
@@ -80,15 +80,9 @@ with `preserve()` so Railway retains values without putting secrets in source.
 Generated Railway domains and platform defaults may remain omitted when Railway's
 importer omits them.
 
-Use `ctx.isEnvironment(name)` for intentional differences. Keep shared behavior in
-one definition and vary only the required property, for example:
-
-```ts
-source: {
-  repo: "owner/repo",
-  branch: ctx.isEnvironment("production") ? "prod" : "main",
-},
-```
+Use the environment IDs in the runbook for branch and resource selection. A plan
+authenticated by workspace token can have an environment ID without a matching name.
+Verify dev and production separately, including the production branch and dev-only bucket.
 
 For this monorepo, build from the repository root so pnpm workspace packages are
 available. Declare explicit filtered build/start commands; a package-level `start`
@@ -114,10 +108,9 @@ pins the change set, environment etag, and `.railway/` tree; merge applies that
 exact artifact. Fork PRs cannot receive the Railway secret. Direct apply is for an
 explicit bootstrap or recovery:
 
-Automatic applies disable destructive confirmation. The current default Map/dev
-graph proposes deleting its database and backup bucket; reconcile ownership and
-service identity before merging or applying it. Read `.railway/README.md` for the
-current blocker. A successful authenticated plan is not approval to apply it.
+Automatic applies disable destructive confirmation. Older branches omit the Map/dev
+database and backup bucket. Refresh such branches and review their current plan before
+merging. See the application identity and storage inventory in `.railway/README.md`.
 
 ```bash
 pnpm railway:config:apply
