@@ -7,7 +7,7 @@ description: Import points of interest into the map database from a JSON file. U
 
 Import a JSON array of POI objects directly into the `canonical_pois` table (a curated/dev-fixture
 path via `insertPois`). For bulk, de-duplicated ingestion from real sources, use the ingestion
-pipeline instead (`scripts/ingest/`, see `.cursor/plans/poi-ingestion-*.md`).
+pipeline instead (`lib/db-map/scripts/ingest/`, see `data/poi-ingestion.md`).
 
 ## Workflow
 

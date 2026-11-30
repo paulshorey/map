@@ -44,12 +44,12 @@ For ingestion work, also inject:
 - `JINA_API_KEY`
 - `FIREWORKS_API_KEY`
 
-The default LLM is Fireworks GLM Flash with a 256-token thinking allowance. Remove old
-`LLM_PROVIDER=deepinfra`, `LLM_MODEL`, and DeepInfra `LLM_BASE_URL` overrides from the
-host's injected/persisted configuration when switching. The setup script preserves
+The default LLM is Fireworks GLM Flash with a 256-token thinking allowance. Remove any
+non-Fireworks `LLM_PROVIDER`, `LLM_MODEL`, and `LLM_BASE_URL` overrides from the
+host's injected/persisted configuration. The setup script preserves
 explicit overrides; it cannot safely guess which existing values should be replaced.
 Provider behavior and token/cost limits are documented in the
-[ingestion runbook](../data/poi-ingestion.md#fireworks-deepseek-configuration).
+[ingestion runbook](../data/poi-ingestion.md#fireworks-glm-configuration).
 
 Older generated `agent.env` files can retain the previous DeepSeek model and 2,048-token
 thinking setting. An explicit value cannot reliably be distinguished from an old default,
