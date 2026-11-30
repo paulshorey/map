@@ -58,6 +58,7 @@ test(
   async () => {
     const url = new URL(connection!);
     assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+    assert.equal(url.search, "");
     assert.equal(url.pathname, "/map_location_assessment_test");
     // The orchestrator's helpers share the package pool; point it at the test database.
     process.env.DB_MAP_URL = connection!;
@@ -266,6 +267,25 @@ test(
       assert.equal(after.stop_reason, "stop_after_normalize");
       assert.equal(after.normalized, RECORDS);
       assert.equal(after.failed, 1);
+
+      // The database accepted an operator pause after the last heartbeat, just as
+      // the final provider call reported quota. Both terminal rows must retain the pause.
+      const { Execution, lockSource } = await import("./execution.js");
+      const { pauseIngestion } = await import("../../sql/ingestion-inventory.js");
+      const execution = await Execution.start(db, run.id, opts, await lockSource(db, slug));
+      try {
+        await pauseIngestion(db, run.id);
+        const outcome = await execution.finish("waiting_budget", "provider_daily_quota");
+        assert.deepEqual(outcome, { status: "paused", reason: "pause_requested" });
+        const { rows } = await db.query(
+          `SELECT status, stop_reason FROM research_ingest_runs WHERE id=$1
+           UNION ALL SELECT status, stop_reason FROM research_ingest_executions WHERE id=$2`,
+          [run.id, execution.id],
+        );
+        assert.deepEqual(rows, Array(2).fill({ status: "paused", stop_reason: "pause_requested" }));
+      } finally {
+        await execution.finish("failed", "test_cleanup");
+      }
     } finally {
       globalThis.fetch = originalFetch;
       if (savedKey === undefined) delete process.env.FIREWORKS_API_KEY;

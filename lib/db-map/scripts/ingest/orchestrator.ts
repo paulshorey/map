@@ -35,7 +35,7 @@ import {
   type ResolvedSourceFile,
 } from "./source-file.js";
 import { getExtractor } from "./sources.js";
-import { pausesRun } from "./interruption.js";
+import { isInterruptionStopReason, pausesRun } from "./interruption.js";
 import type { RawRecord } from "./types.js";
 import { rebuildCanonicalPoi } from "./merge.js";
 
@@ -1601,7 +1601,8 @@ export async function runOrchestration(
               [ctx.runId, JSON.stringify({ ...quota, execution_id: ex.id, at: new Date().toISOString() })],
             );
           }
-          ex.stopReason = quotaStop.value ? "provider_daily_quota" : "provider_budget";
+          if (!isInterruptionStopReason(ex.stopReason))
+            ex.stopReason = quotaStop.value ? "provider_daily_quota" : "provider_budget";
         }
         return result;
       },
