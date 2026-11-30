@@ -47,6 +47,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm --filter @lib/db-map db:migrate
+      - run: pnpm --filter @lib/db-map exec tsx --test lib/ingestion/locks.test.ts scripts/migrate-admission.integration.test.ts
       - run: pnpm --filter @lib/db-map check-types
       - run: pnpm --filter @lib/db-map ingest:test-location-assessment
       - run: pnpm --filter @lib/db-map ingest:test-location-assessment:integration
@@ -68,4 +69,3 @@ jobs:
           scripts/ingest/precision-metadata.test.ts
           scripts/ingest/providers/llm.test.ts
           scripts/ingest/provider-telemetry.test.ts
-          lib/ingestion/locks.test.ts

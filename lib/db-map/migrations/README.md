@@ -13,7 +13,8 @@ multi-statement query in an implicit transaction, where `CONCURRENTLY` is reject
   deploy, waits up to two minutes, then sees the first run's work and applies only what is
   still pending. Without the lock both runs would try the same file.
 - **Refused while an import is running.** Pending files are refused while an ingestion worker
-  is running, because a worker must not see the schema change beneath it. Follow
+  is running. The runner holds the exclusive admission lock through the last file. New
+  workers fail admission immediately and can retry after the migration finishes. Follow
   [process control](../../../data/poi-ingestion.md#process-control-and-maintenance): enter
   maintenance, wait for workers to stop, then migrate. `MIGRATE_ALLOW_ACTIVE_INGEST=1`
   overrides this for a change no worker can see.
