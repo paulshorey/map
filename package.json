@@ -5,6 +5,7 @@
     "build": "turbo run build",
     "build:map": "pnpm --filter ./apps/map build",
     "db:migrate": "pnpm --filter @lib/db-map db:migrate",
+    "db:migrate:deploy": "pnpm --filter @lib/db-map db:migrate:deploy",
     "db:migrate:baseline": "pnpm --filter @lib/db-map db:migrate:baseline",
     "db:verify": "pnpm --filter @lib/db-map db:verify",
     "db:seed": "pnpm --filter @lib/db-map db:seed",

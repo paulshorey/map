@@ -137,9 +137,9 @@ injected explicitly. Use production’s environment ID from the Railway runbook 
 production work. Interactive login/link scripts are optional alternatives when no
 token is supplied. Verify the exact project/environment before planning.
 
-The authored default dev graph creates `apps/map` while the live project uses
-`map`, and it omits the existing database and backup bucket. Its resulting
-replacement/deletion plan must be reconciled before merge or apply.
+Map/dev serves `main` from the `map` service and uses the ingestion database `DB_MAP`.
+Its whole-project definition includes the PostgreSQL volume and the `Postgres-PITR`
+backup bucket. The pre-deploy migration is enabled in dev first.
 
 The plan is read-only. Use `pnpm railway:config:apply` only after reviewing it.
 Cloud agents should receive only the intended environment’s `RAILWAY_TOKEN` through
@@ -166,7 +166,8 @@ recovery steps. Agents should follow the repository's
 
 | Command                    | Description                                        |
 | -------------------------- | -------------------------------------------------- |
-| `pnpm db:migrate`          | Apply pending migrations                           |
+| `pnpm db:migrate`          | Apply pending migrations (one run at a time; refused while an import is running) |
+| `pnpm db:migrate:deploy`   | Railway's pre-deploy step: the same, only in the `dev` and `production` environments |
 | `pnpm db:migrate:baseline` | Mark baseline migration applied (legacy DBs)       |
 | `pnpm db:verify`           | Migrate, regenerate types/contracts, assert schema |
 | `pnpm db:seed`             | Seed sample POI data                               |

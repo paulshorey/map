@@ -23,7 +23,11 @@ export async function admitWorker(client: PoolClient) {
     throw new Error(
       `Ingestion maintenance is enabled: ${state.reason}. Inspect ingest:control list before starting work.`,
     );
-  await client.query("SELECT pg_advisory_lock_shared(91832,1)");
+  const { rows } = await client.query(
+    "SELECT pg_try_advisory_lock_shared(91832,1) AS admitted",
+  );
+  if (!rows[0].admitted)
+    throw new Error("Worker admission is locked for migration or maintenance. Retry after it finishes.");
 }
 
 export async function changeMaintenance(
