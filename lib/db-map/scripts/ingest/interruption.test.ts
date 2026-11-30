@@ -1,3 +1,4 @@
+import { providerGuard } from "./provider-guard.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
@@ -244,6 +245,16 @@ test("a run that lost its heartbeat is never stored as a pause", async () => {
   assert.deepEqual(await finished("succeeded", "completed", lost), ["succeeded", "completed", null]);
   // With a healthy heartbeat a pause stays a pause.
   assert.deepEqual(await finished("paused", "pause_requested"), ["paused", "pause_requested", null]);
+
+  providerGuard.reset(1);
+  try {
+    providerGuard.admit("fireworks").failed();
+    assert.deepEqual(await finished("failed", "heartbeat_failed", lost, lost), [
+      "failed", "provider_runaway_guard", providerGuard.stopError!.message,
+    ]);
+  } finally {
+    providerGuard.reset();
+  }
 
   // An outcome that could not be stored is not reported as stored.
   const lock = {

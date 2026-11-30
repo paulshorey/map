@@ -22,7 +22,7 @@ export function readFailureStreakLimit(variables: NodeJS.ProcessEnv = process.en
   const raw = variables[LIMIT_VARIABLE];
   if (raw === undefined || raw === "") return DEFAULT_LIMIT;
   const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value < 0)
+  if (!/^\d+$/.test(raw.trim()) || !Number.isSafeInteger(value))
     throw new Error(`${LIMIT_VARIABLE} must be a non-negative integer (0 disables the guard)`);
   return value;
 }
@@ -96,22 +96,20 @@ export class ProviderGuard {
    */
   admit(provider: string): ProviderRequestTicket {
     if (this.tripped) throw this.tripped;
-    const failed = this.failures.get(provider) ?? 0;
-    if (this.limit > 0 && failed >= this.limit) {
-      this.tripped = new ProviderRunawayError(provider, failed, this.limit);
-      throw this.tripped;
-    }
     let settled = false;
-    const settle = (count: (previous: number) => number) => () => {
-      if (settled) return;
+    const settle = (answered: boolean) => {
+      if (settled || this.tripped) return;
       settled = true;
-      this.failures.set(provider, count(this.failures.get(provider) ?? 0));
+      const count = answered ? 0 : (this.failures.get(provider) ?? 0) + 1;
+      this.failures.set(provider, count);
+      if (this.limit > 0 && count >= this.limit)
+        this.tripped = new ProviderRunawayError(provider, count, this.limit);
     };
-    return {
-      // Things are working: any usable answer ends the streak.
-      answered: settle(() => 0),
-      failed: settle((previous) => previous + 1),
-    };
+    return { answered: () => settle(true), failed: () => settle(false) };
+  }
+
+  get stopError() {
+    return this.tripped;
   }
 
   snapshot() {

@@ -1,3 +1,4 @@
+import { providerGuard } from "./provider-guard.js";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -605,7 +606,14 @@ export class Execution {
     // heartbeat, and must not be stored as a resumable pause. However the loss surfaced, it
     // is stored under one reason. Another failure keeps its own cause; finished work stays
     // finished.
-    if (
+    const guardStop = providerGuard.stopError;
+    if (guardStop) {
+      // A reconnect starts a new process and clears its failure streak. Keep the manual
+      // stop even when a simultaneous heartbeat loss would otherwise trigger a retry.
+      status = "failed";
+      reason = guardStop.code;
+      error = guardStop;
+    } else if (
       this.heartbeatError &&
       status !== "succeeded" &&
       (!error || error === this.heartbeatError)

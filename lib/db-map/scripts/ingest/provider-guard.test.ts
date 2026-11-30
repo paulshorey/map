@@ -74,7 +74,7 @@ test("once tripped, the guard refuses every later request in the process", () =>
   const guard = new ProviderGuard(4);
   const inFlight = guard.admit("fireworks");
   for (let i = 0; i < 4; i++) guard.admit("fireworks").failed();
-  assert.throws(() => guard.admit("fireworks"), ProviderRunawayError);
+  assert.throws(() => guard.admit("jina"), ProviderRunawayError);
   // A late success must not reopen the provider, and other providers are refused too.
   inFlight.answered();
   assert.throws(() => guard.admit("fireworks"), ProviderRunawayError);
@@ -89,6 +89,7 @@ test("the limit comes from the environment; 0 disables the guard; bad values are
     () => readFailureStreakLimit({ INGEST_PROVIDER_GUARD_FAILURE_STREAK: "many" }),
     /non-negative integer/,
   );
+  assert.throws(() => readFailureStreakLimit({ INGEST_PROVIDER_GUARD_FAILURE_STREAK: " " }));
   const disabled = new ProviderGuard(0);
   for (let i = 0; i < 1_000; i++) disabled.admit("fireworks").failed();
 });

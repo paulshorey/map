@@ -1097,7 +1097,7 @@ export function resolveResumeOptions(
  */
 export function failureStopReason(
   error: unknown,
-  guardTripped = providerGuard.snapshot().tripped !== null,
+  guardTripped = providerGuard.stopError !== null,
 ): string {
   if (guardTripped || isProviderRunaway(error)) return PROVIDER_RUNAWAY_CODE;
   const code = (error as { code?: string })?.code;
