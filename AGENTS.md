@@ -15,6 +15,8 @@ plans/status in `working/`. Keep those notes and applicable nested `AGENTS.md` c
 Read [README.md](README.md), [the ingestion runbook](data/poi-ingestion.md),
 [database rules](lib/db-map/AGENTS.md), and [capture conventions](data/AGENTS.md)
 for the area being changed; link to owning guides instead of duplicating recipes.
+Run `pnpm test` (all unit tests, no database or provider, about 30 seconds) before
+opening a PR; [tests](lib/db-map/AGENTS.md#tests) explains the database-backed ones.
 
 `apps/ingestion` is a private local/approved-device Tailscale dashboard. Its iframe
 previews are intentional; preserve lightweight request/framing checks. Public

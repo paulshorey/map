@@ -50,6 +50,8 @@ A multi-provider interactive map application built with React, MapLibre GL JS, a
 pnpm install
 ```
 
+Run `pnpm test` from the repository root to check the unit tests and shell fixtures.
+
 ### 2. Set up the database
 
 ```bash
