@@ -3,7 +3,7 @@
  * that convert unstructured text into the structured NewPoi[] format.
  *
  * Usage:
- *   pnpm db:import:json <file.json> [--category "Flying Site"] [--replace] [--dry-run]
+ *   pnpm db:import:json <file.json> [--category "Free Flight"] [--replace-manual] [--dry-run]
  *
  * The JSON file must contain an array of objects matching the NewPoi schema:
  *   [
@@ -22,7 +22,8 @@
  *
  * Options:
  *   --category <name>   Set category for POIs missing one, or override all categories
- *   --replace           Delete all existing POIs before importing
+ *   --replace-manual    First delete every directly inserted POI (origin = 'manual': the sample
+ *                       seed and earlier KML/JSON imports). Pipeline-built POIs are never deleted.
  *   --dry-run           Validate and print summary without writing to the database
  */
 
@@ -65,30 +66,44 @@ function parseArgs() {
   const args = process.argv.slice(2);
   let filePath = "";
   let category: string | undefined;
-  let replace = false;
+  let replaceManual = false;
   let dryRun = false;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === "--category" && args[i + 1]) {
+    if (arg === "--category" && args[i + 1] && !args[i + 1]!.startsWith("--")) {
       category = args[++i]!;
-    } else if (arg === "--replace") {
-      replace = true;
+    } else if (arg === "--replace-manual") {
+      replaceManual = true;
     } else if (arg === "--dry-run") {
       dryRun = true;
-    } else if (!arg.startsWith("--")) {
+    } else if (arg === "--replace") {
+      // Renamed so the scope is in the name; never silently fall back to appending.
+      console.error(
+        "--replace was renamed to --replace-manual: it deletes directly inserted POIs (origin = 'manual') only.",
+      );
+      process.exit(1);
+    } else if (arg === "--") {
+      // Argument separator forwarded by the root package script.
+    } else if (arg.startsWith("--")) {
+      console.error(`Unknown or incomplete option: ${arg}`);
+      process.exit(1);
+    } else if (filePath) {
+      console.error(`Only one input file is imported at a time. Got: ${filePath} and ${arg}`);
+      process.exit(1);
+    } else {
       filePath = arg;
     }
   }
 
   if (!filePath) {
     console.error(
-      "Usage: pnpm db:import:json <file.json> [--category <name>] [--replace] [--dry-run]",
+      "Usage: pnpm db:import:json <file.json> [--category <name>] [--replace-manual] [--dry-run]",
     );
     process.exit(1);
   }
 
-  return { filePath: resolve(filePath), category, replace, dryRun };
+  return { filePath: resolve(process.env.MAP_IMPORT_CWD ?? process.cwd(), filePath), category, replaceManual, dryRun };
 }
 
 function validatePoi(obj: unknown, index: number, defaultCategory?: string): { poi?: NewPoi; error?: ValidationError } {
@@ -165,7 +180,7 @@ function validatePoi(obj: unknown, index: number, defaultCategory?: string): { p
 }
 
 async function main() {
-  const { filePath, category, replace, dryRun } = parseArgs();
+  const { filePath, category, replaceManual, dryRun } = parseArgs();
 
   console.log(`Reading JSON file: ${filePath}`);
   if (category) {
@@ -213,6 +228,14 @@ async function main() {
 
   console.log(`\nValid: ${valid.length} / ${data.length}`);
 
+  if (replaceManual && validationErrors.length > 0) {
+    console.error(
+      `Refusing --replace-manual: ${validationErrors.length} entries failed validation. ` +
+        `Replacing needs every entry to be importable. Nothing was deleted.`,
+    );
+    process.exit(1);
+  }
+
   if (valid.length === 0) {
     console.error("No valid POIs to import.");
     process.exit(1);
@@ -237,7 +260,7 @@ async function main() {
     return;
   }
 
-  const result = await insertPois(getDb(), valid, { replace });
+  const result = await insertPois(getDb(), valid, { replaceManual });
 
   // Final reconciliation report
   console.log("\n══════════════════════════════════════");
@@ -258,7 +281,7 @@ async function main() {
   }
 
   if (result.inserted === valid.length) {
-    console.log(`\n✓ All ${result.inserted} valid POIs were successfully inserted.${replace ? " (replaced existing data)" : ""}`);
+    console.log(`\n✓ All ${result.inserted} valid POIs were successfully inserted.${replaceManual ? ` (replaced ${result.deletedManual} manual POIs)` : ""}`);
   } else {
     console.warn(`\n⚠ Only ${result.inserted} of ${valid.length} valid POIs were inserted. Fix the failures above and re-import.`);
     process.exit(1);

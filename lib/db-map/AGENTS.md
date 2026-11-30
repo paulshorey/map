@@ -42,8 +42,8 @@ Paths below are relative to `scripts/ingest/` unless shown otherwise.
 | Concern                                                 | Start here                                                                                        |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | CLI options, stage dispatch, run checkpoints            | `run.ts`, `orchestrator.ts`, `execution.ts`                                                       |
-| Execution history, locking, heartbeat, pause            | `execution.ts`, `pause.ts`, `recovery.test.ts`                                                    |
-| Pending work selection and batched cache reuse          | `work-queue.ts`, `work-queue.test.ts`                                                             |
+| Execution history, locking, heartbeat, pause            | `execution.ts`, `pause.ts`, `recovery.integration.ts`                                             |
+| Pending work selection and batched cache reuse          | `work-queue.ts`, `work-queue.integration.ts`                                                      |
 | Process discovery, stop-and-wait, maintenance admission | `control.ts`, `../../sql/ingestion-control.ts`, `control.test.ts`, `control.integration.ts`       |
 | Telling an interruption (pause, stop, abort) from a failure | `interruption.ts`; every stage and report classifies with it, never by error text             |
 | Source/file resolution, stable IDs, parsing             | `source-file.ts`, `sources.ts`, `extractors/`, `io.ts`                                            |
@@ -109,6 +109,24 @@ operator notes/classification on scans; never infer full-file completion from th
 specifier to a `.ts` file. Relative imports in those modules (`sql/pois.ts`,
 `sql/review-flags.ts`, their dependencies) must be extensionless; scripts may keep `.js`.
 Check with `pnpm --filter ./apps/map build` (Railway runs the same build).
+
+## Tests
+
+Run `pnpm test` from the repository root before opening a PR. It runs every `*.test.ts`
+unit test in this package and `apps/ingestion`, plus the agent environment shell test, in about 30 seconds, with no database or
+provider; new files matching that name under `lib/`, `scripts/` or `sql/` are picked up
+automatically. Run `pnpm --filter @lib/db-map check-types` as well.
+
+CI uses Node 24. The unit command clears the optional database URLs. Two database-backed cases in unit test files therefore report a skip. Their individual scripts can still opt in.
+
+| File name               | Needs                                                   | Run with                                                              |
+| ----------------------- | ------------------------------------------------------- | --------------------------------------------------------------------- |
+| `*.test.ts`             | Nothing: fakes only                                     | `pnpm test`                                                           |
+| `*.integration.test.ts` | The disposable loopback database in [README](README.md) | `pnpm --filter @lib/db-map test:integration`                          |
+| `*.integration.ts`      | `DB_MAP_URL`; some an owned maintenance token           | Its own `ingest:test-*` script, only when changing the code it covers |
+
+A `*.integration.ts` script runs against the database `DB_MAP_URL` names. Read its header
+for what it needs and touches before running it.
 
 ## Validation and diagnostic tooling
 
