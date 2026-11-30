@@ -1,4 +1,5 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+import { CANONICAL_WRITER_LOCK } from "../lib/ingestion/locks";
 import type { ReviewFlag } from "./review-flags";
 import { canonicalLocationsSql, coordinateEvidenceSql } from "./map-locations";
 
@@ -22,8 +23,13 @@ export interface NewPoi {
 }
 
 export interface InsertPoisOptions {
-  /** If true, DELETE all canonical POIs before inserting. Default: false */
-  replace?: boolean;
+  /**
+   * Delete every directly inserted POI (`origin = 'manual'`) before inserting. POIs built by
+   * the ingestion pipeline (`origin = 'research'`) are never deleted. Default: false
+   */
+  replaceManual?: boolean;
+  /** Receives the deletion summary before anything is deleted. Default: console.log */
+  log?: (message: string) => void;
 }
 
 export interface InsertFailure {
@@ -35,6 +41,8 @@ export interface InsertFailure {
 export interface InsertPoisResult {
   inserted: number;
   failed: InsertFailure[];
+  /** Manual POIs removed by `replaceManual`. */
+  deletedManual: number;
 }
 
 function slugify(value: string): string {
@@ -46,7 +54,10 @@ function slugify(value: string): string {
 }
 
 /** Resolve a category by display name or slug. Categories are code-owned; unknown values fail. */
-async function resolveCategoryId(db: Pool, category: string): Promise<string> {
+async function resolveCategoryId(
+  db: Pick<Pool, "query">,
+  category: string,
+): Promise<string> {
   const found = await db.query(
     `SELECT id FROM canonical_categories WHERE lower(display_name) = lower($1) OR slug = $2 LIMIT 1`,
     [category, slugify(category)],
@@ -58,68 +69,167 @@ async function resolveCategoryId(db: Pool, category: string): Promise<string> {
   );
 }
 
+/** A replacement that cannot insert every POI it was given must not delete anything. */
+function assertCompleteReplacement(pois: NewPoi[], failed: InsertFailure[]): void {
+  if (pois.length > 0 && failed.length === 0) return;
+  const shown = failed
+    .slice(0, 5)
+    .map((failure) => `[${failure.index}] "${failure.name}": ${failure.error}`)
+    .join("; ");
+  throw new Error(
+    `Refusing to replace manual POIs: ` +
+      (pois.length === 0
+        ? `there are no POIs to insert`
+        : `${failed.length} of ${pois.length} POIs cannot be inserted ` +
+          `(${shown}${failed.length > 5 ? "; ..." : ""})`) +
+      `. Nothing was deleted.`,
+  );
+}
+
 /**
- * Direct insert of canonical POIs (used by seed + legacy JSON/KML imports).
+ * Delete the POIs these direct-import tools created (`origin = 'manual'`), and nothing else.
+ * The label alone is not proof: the pipeline can match records to a manual POI and rebuild it,
+ * and the migration that added `origin` marked every POI without an active match as manual.
+ * The whole replacement is therefore refused while pipeline decisions, memberships, records, builds or redirects
+ * reference any manual POI.
+ */
+async function deleteManualPois(
+  client: PoolClient,
+  log: (message: string) => void,
+): Promise<number> {
+  const counts = await client.query<{ manual: number; pipeline: number }>(
+    `SELECT count(*) FILTER (WHERE origin = 'manual')::int AS manual,
+            count(*) FILTER (WHERE origin <> 'manual')::int AS pipeline
+     FROM canonical_pois`,
+  );
+  const { manual, pipeline } = counts.rows[0]!;
+  const linked = await client.query<{ name: string; total: number }>(
+    `SELECT p.name, count(*) OVER ()::int AS total
+     FROM canonical_pois p
+     WHERE p.origin = 'manual'
+       AND (EXISTS (SELECT 1 FROM research_canonical_memberships m
+                    WHERE m.canonical_poi_id = p.id)
+         OR EXISTS (SELECT 1 FROM research_match_decisions d WHERE d.candidate_poi_id = p.id)
+         OR EXISTS (SELECT 1 FROM research_consolidation_decisions d
+                    WHERE p.id IN (d.canonical_a, d.canonical_b))
+         OR EXISTS (SELECT 1 FROM research_pois r WHERE r.canonical_poi_id = p.id)
+         OR EXISTS (SELECT 1 FROM canonical_poi_builds b WHERE b.canonical_poi_id = p.id)
+         OR EXISTS (SELECT 1 FROM canonical_poi_redirects d
+                    WHERE p.id IN (d.from_poi_id, d.to_poi_id)))
+     ORDER BY p.name
+     LIMIT 5`,
+  );
+  if (linked.rows[0]) {
+    const names = linked.rows.map((row) => `"${row.name}"`).join(", ");
+    throw new Error(
+      `Refusing to replace manual POIs: ingestion history references ` +
+        `${linked.rows[0].total} of the ${manual} ` +
+        `(${names}${linked.rows[0].total > linked.rows.length ? ", ..." : ""}). ` +
+        `Deleting them would delete pipeline output. Nothing was deleted. ` +
+        `Import without replacing, or use a database the ingestion pipeline has not written to.`,
+    );
+  }
+  log(
+    `Replacing manual POIs: deleting ${manual} directly inserted POIs (origin = 'manual'). ` +
+      `${pipeline} pipeline-built POIs are not touched.`,
+  );
+  await client.query(`DELETE FROM canonical_pois WHERE origin = 'manual'`);
+  return manual;
+}
+
+/**
+ * Direct insert of canonical POIs (used by the sample seed and the legacy JSON/KML imports).
  * Inserts the place row and links its primary category. The research → canonical
  * conflation pipeline (see poi-ingestion.md) is the path for de-duplicated bulk ingestion;
- * this helper is for seeding and small curated imports.
+ * this helper is for sample data and small curated imports.
+ *
+ * Categories are resolved before anything is written, and the batch is one transaction
+ * under the canonical writer lock. Without `replaceManual`, a POI that fails is rolled back
+ * on its own and reported in `failed`. With it, the batch is all-or-nothing: any failure, or
+ * an empty batch, throws and leaves the existing POIs in place.
  */
 export async function insertPois(
   db: Pool,
   pois: NewPoi[],
   options: InsertPoisOptions = {},
 ): Promise<InsertPoisResult> {
-  if (options.replace) {
-    await db.query("DELETE FROM canonical_pois");
-  }
-  if (pois.length === 0) return { inserted: 0, failed: [] };
-
-  let inserted = 0;
+  const log = options.log ?? ((message: string) => console.log(message));
   const failed: InsertFailure[] = [];
-
+  const ready: Array<{ index: number; poi: NewPoi; categoryId: string }> = [];
+  const categories = new Map<string, string | Error>();
   for (let i = 0; i < pois.length; i++) {
     const poi = pois[i]!;
-    try {
-      const { rows } = await db.query(
-        `INSERT INTO canonical_pois
-           (name, description, photo_url, address, website, hours, lng, lat,
-            starts_at, ends_at, date_precision, origin)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'manual')
-         RETURNING id`,
-        [
-          poi.name,
-          poi.description ?? null,
-          poi.photo_url ?? null,
-          poi.address ?? null,
-          poi.website ?? null,
-          poi.hours ?? null,
-          poi.lng,
-          poi.lat,
-          poi.starts_at ?? null,
-          poi.ends_at ?? null,
-          poi.date_precision ?? null,
-        ],
+    let category = categories.get(poi.category);
+    if (category === undefined) {
+      category = await resolveCategoryId(db, poi.category).catch(
+        (err: Error) => err,
       );
-      const poiId = rows[0].id as string;
-      const categoryId = await resolveCategoryId(db, poi.category);
-      await db.query(
-        `INSERT INTO canonical_poi_categories (poi_id, category_id, is_primary)
-         VALUES ($1, $2, true)
-         ON CONFLICT (poi_id, category_id) DO NOTHING`,
-        [poiId, categoryId],
-      );
-      // Keep the denormalized primary-category shortcut in sync.
-      await db.query(
-        `UPDATE canonical_pois SET primary_category_id = $2 WHERE id = $1`,
-        [poiId, categoryId],
-      );
-      inserted++;
-    } catch (err) {
-      failed.push({ index: i, name: poi.name, error: (err as Error).message });
+      categories.set(poi.category, category);
     }
+    if (typeof category === "string")
+      ready.push({ index: i, poi, categoryId: category });
+    else failed.push({ index: i, name: poi.name, error: category.message });
+  }
+  if (options.replaceManual) assertCompleteReplacement(pois, failed);
+  else if (ready.length === 0) return { inserted: 0, failed, deletedManual: 0 };
+
+  let inserted = 0;
+  let deletedManual = 0;
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
+      CANONICAL_WRITER_LOCK,
+    ]);
+    if (options.replaceManual) deletedManual = await deleteManualPois(client, log);
+
+    for (const { index, poi, categoryId } of ready) {
+      await client.query("SAVEPOINT poi");
+      try {
+        const { rows } = await client.query(
+          `INSERT INTO canonical_pois
+             (name, description, photo_url, address, website, hours, lng, lat,
+              starts_at, ends_at, date_precision, origin, primary_category_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'manual',$12)
+           RETURNING id`,
+          [
+            poi.name,
+            poi.description ?? null,
+            poi.photo_url ?? null,
+            poi.address ?? null,
+            poi.website ?? null,
+            poi.hours ?? null,
+            poi.lng,
+            poi.lat,
+            poi.starts_at ?? null,
+            poi.ends_at ?? null,
+            poi.date_precision ?? null,
+            categoryId,
+          ],
+        );
+        await client.query(
+          `INSERT INTO canonical_poi_categories (poi_id, category_id, is_primary)
+           VALUES ($1, $2, true)`,
+          [rows[0].id as string, categoryId],
+        );
+        await client.query("RELEASE SAVEPOINT poi");
+        inserted++;
+      } catch (err) {
+        await client.query("ROLLBACK TO SAVEPOINT poi");
+        failed.push({ index, name: poi.name, error: (err as Error).message });
+      }
+    }
+    if (options.replaceManual) assertCompleteReplacement(pois, failed);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
   }
 
-  return { inserted, failed };
+  failed.sort((a, b) => a.index - b.index);
+  return { inserted, failed, deletedManual };
 }
 
 export interface ListPoisInBboxParams {

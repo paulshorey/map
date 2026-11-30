@@ -2,11 +2,12 @@
  * Import POIs from a KML file (e.g. exported from Google Maps "My Maps").
  *
  * Usage:
- *   pnpm db:import:kml <file.kml> [--category "Flying Site"] [--replace] [--dry-run]
+ *   pnpm db:import:kml <file.kml> [--category "Free Flight"] [--replace-manual] [--dry-run]
  *
  * Options:
  *   --category <name>   Override category for all imported POIs (default: uses KML folder name or "Uncategorized")
- *   --replace           Delete all existing POIs before importing
+ *   --replace-manual    First delete every directly inserted POI (origin = 'manual': the sample
+ *                       seed and earlier KML/JSON imports). Pipeline-built POIs are never deleted.
  *   --dry-run           Parse and print POIs without writing to the database
  */
 
@@ -34,30 +35,44 @@ function parseArgs() {
   const args = process.argv.slice(2);
   let filePath = "";
   let category: string | undefined;
-  let replace = false;
+  let replaceManual = false;
   let dryRun = false;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === "--category" && args[i + 1]) {
+    if (arg === "--category" && args[i + 1] && !args[i + 1]!.startsWith("--")) {
       category = args[++i]!;
-    } else if (arg === "--replace") {
-      replace = true;
+    } else if (arg === "--replace-manual") {
+      replaceManual = true;
     } else if (arg === "--dry-run") {
       dryRun = true;
-    } else if (!arg.startsWith("--")) {
+    } else if (arg === "--replace") {
+      // Renamed so the scope is in the name; never silently fall back to appending.
+      console.error(
+        "--replace was renamed to --replace-manual: it deletes directly inserted POIs (origin = 'manual') only.",
+      );
+      process.exit(1);
+    } else if (arg === "--") {
+      // Argument separator forwarded by the root package script.
+    } else if (arg.startsWith("--")) {
+      console.error(`Unknown or incomplete option: ${arg}`);
+      process.exit(1);
+    } else if (filePath) {
+      console.error(`Only one input file is imported at a time. Got: ${filePath} and ${arg}`);
+      process.exit(1);
+    } else {
       filePath = arg;
     }
   }
 
   if (!filePath) {
     console.error(
-      "Usage: pnpm db:import:kml <file.kml> [--category <name>] [--replace] [--dry-run]",
+      "Usage: pnpm db:import:kml <file.kml> [--category <name>] [--replace-manual] [--dry-run]",
     );
     process.exit(1);
   }
 
-  return { filePath: resolve(filePath), category, replace, dryRun };
+  return { filePath: resolve(process.env.MAP_IMPORT_CWD ?? process.cwd(), filePath), category, replaceManual, dryRun };
 }
 
 function stripCdata(text: unknown): string {
@@ -68,10 +83,11 @@ function stripCdata(text: unknown): string {
 function parseCoordinates(coordStr: string): { lng: number; lat: number } | null {
   const cleaned = coordStr.trim();
   const parts = cleaned.split(",");
-  if (parts.length < 2) return null;
+  if (parts.length < 2 || parts.length > 3) return null;
+  if (!parts.every((part) => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(part.trim()))) return null;
 
-  const lng = parseFloat(parts[0]!);
-  const lat = parseFloat(parts[1]!);
+  const lng = Number(parts[0]);
+  const lat = Number(parts[1]);
 
   if (isNaN(lng) || isNaN(lat)) return null;
   if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
@@ -192,7 +208,8 @@ function collectPlacemarks(obj: unknown, results: KmlPlacemark[]): void {
 
   const record = obj as Record<string, unknown>;
 
-  if ("Point" in record && "name" in record) {
+  // Every point counts, named or not: one that cannot become a POI is reported as skipped.
+  if ("Point" in record) {
     results.push(record as unknown as KmlPlacemark);
     return;
   }
@@ -214,13 +231,14 @@ function getFolderName(parsed: unknown): string {
 }
 
 async function main() {
-  const { filePath, category, replace, dryRun } = parseArgs();
+  const { filePath, category, replaceManual, dryRun } = parseArgs();
 
   console.log(`Reading KML file: ${filePath}`);
   const xml = readFileSync(filePath, "utf-8");
 
   const parser = new XMLParser({
     ignoreAttributes: false,
+    removeNSPrefix: true,
     attributeNamePrefix: "@_",
     textNodeName: "#text",
     cdataPropName: false,
@@ -230,7 +248,8 @@ async function main() {
     processEntities: true,
   });
 
-  const parsed = parser.parse(xml);
+  // A replacement must not be built from a truncated or malformed file: validate it first.
+  const parsed = parser.parse(xml, replaceManual);
   const defaultCategory = category || getFolderName(parsed);
 
   const placemarks: KmlPlacemark[] = [];
@@ -256,6 +275,14 @@ async function main() {
     console.log("Skipped:", skipped.join(", "));
   }
 
+  if (replaceManual && skipped.length > 0) {
+    console.error(
+      `Refusing --replace-manual: ${skipped.length} placemarks were skipped. ` +
+        `Replacing needs every placemark to be importable. Nothing was deleted.`,
+    );
+    process.exit(1);
+  }
+
   if (dryRun) {
     console.log("\n--- DRY RUN: First 5 POIs ---");
     for (const poi of pois.slice(0, 5)) {
@@ -265,9 +292,9 @@ async function main() {
     return;
   }
 
-  const result = await insertPois(getDb(), pois, { replace });
+  const result = await insertPois(getDb(), pois, { replaceManual });
 
-  console.log(`\nInserted ${result.inserted} POIs into the database.${replace ? " (replaced existing data)" : ""}`);
+  console.log(`\nInserted ${result.inserted} POIs into the database.${replaceManual ? ` (replaced ${result.deletedManual} manual POIs)` : ""}`);
   if (result.failed.length > 0) {
     console.warn(`⚠ ${result.failed.length} POIs failed to insert:`);
     for (const f of result.failed) {

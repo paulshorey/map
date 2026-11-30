@@ -17,7 +17,7 @@
 #
 # Flags / env:
 #   --local-db / AGENT_ENV_LOCAL_DB=1   provision localhost PostgreSQL if needed
-#   --seed / AGENT_ENV_SEED=1           also seed sample map POIs (local DB only)
+#   --seed / AGENT_ENV_SEED=1           replace manual POIs with the sample set (local DB only)
 #   --skip-build / AGENT_ENV_SKIP_BUILD=1
 #   --with-ingestion                    start the local ingestion dashboard too
 #   --reset-llm-defaults                 explicitly clear saved model/thinking overrides
@@ -571,7 +571,7 @@ migrate_and_prepare() {
     if [[ "${SEED}" -eq 1 ]]; then
       if [[ "${LOCAL_DB}" -eq 1 ]]; then
         log "Seeding sample map POIs into the local database."
-        pnpm db:seed
+        pnpm db:seed:replace-manual-pois
       else
         warn "Refusing --seed against a remote/shared DB_MAP_URL. Use --local-db if you need fixtures."
       fi

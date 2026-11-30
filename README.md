@@ -170,7 +170,7 @@ recovery steps. Agents should follow the repository's
 | `pnpm db:migrate:deploy`   | Railway's pre-deploy step: the same, only in the `dev` and `production` environments |
 | `pnpm db:migrate:baseline` | Mark baseline migration applied (legacy DBs)       |
 | `pnpm db:verify`           | Migrate, regenerate types/contracts, assert schema |
-| `pnpm db:seed`             | Seed sample POI data                               |
+| `pnpm db:seed:replace-manual-pois` | Local sample data: replace directly inserted (`origin = 'manual'`) POIs with the sample set. Never deletes pipeline-built POIs |
 
 ## POI Ingestion
 

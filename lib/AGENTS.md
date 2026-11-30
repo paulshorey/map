@@ -27,7 +27,7 @@ All delegate to `@lib/db-map`:
 ```bash
 pnpm db:migrate
 pnpm db:verify
-pnpm db:seed
+pnpm db:seed:replace-manual-pois   # local sample data; replaces manual POIs only
 pnpm db:import:kml -- path/to/file.kml
 pnpm db:import:json -- path/to/file.json
 ```

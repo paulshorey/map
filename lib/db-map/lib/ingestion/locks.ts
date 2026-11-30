@@ -4,7 +4,7 @@
  *
  * Bigint keys:
  * - `CANONICAL_WRITER_LOCK`: per transaction, by every ingestion stage that writes canonical
- *   POIs (not the seed and KML/JSON import helper `insertPois`); also held by the matcher's
+ *   POIs and by the seed and direct import helper `insertPois`. Also held by the matcher's
  *   session for a consolidation sweep (`holdCanonicalWriters`).
  * - `hashtextextended(source slug, 91831)`: one managed worker per source (execution.ts).
  *
