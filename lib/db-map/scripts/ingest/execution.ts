@@ -16,7 +16,7 @@ import {
   finishTask,
   type TaskClaim,
 } from "../../sql/ingestion-tasks.js";
-import { interruption } from "./interruption.js";
+import { interruption, isInterruptionStopReason } from "./interruption.js";
 
 export type Outcome =
   | "succeeded"
@@ -622,15 +622,20 @@ export class Execution {
       reason = "heartbeat_failed";
       error = this.heartbeatError;
     }
-    this.journal("execution_finished", {
-      status,
-      reason,
-      error: error ? errorDetails(error) : undefined,
-    });
-    process.off("SIGINT", this.onSignal);
-    process.off("SIGTERM", this.onSignal);
     try {
       await this.lock.query("BEGIN");
+      if (status === "waiting_budget") {
+        // A pause can commit between the last heartbeat and the quota response. Serialize
+        // this decision with pauseIngestion so an acknowledged pause cannot auto-resume.
+        const { rows } = await this.lock.query(
+          "SELECT stop_requested FROM research_ingest_runs WHERE id=$1 FOR UPDATE",
+          [this.runId],
+        );
+        if (isInterruptionStopReason(this.stopReason) || rows[0]?.stop_requested) {
+          status = "paused";
+          reason = isInterruptionStopReason(this.stopReason) ? this.stopReason : "pause_requested";
+        }
+      }
       await this.lock.query(
         `UPDATE research_ingest_executions SET status=$2,stop_reason=$3,
         error=$4,finished_at=now(),heartbeat_at=now() WHERE id=$1`,
@@ -654,10 +659,18 @@ export class Execution {
       await this.lock.query("COMMIT");
       // Only a committed outcome is reported as stored.
       this.outcome = { status, reason };
+      this.journal("execution_finished", {
+        status,
+        reason,
+        error: error ? errorDetails(error) : undefined,
+      });
     } catch (failure) {
+      this.journal("execution_finish_failed", { status, reason, error: errorDetails(failure) });
       await this.lock.query("ROLLBACK").catch(() => undefined);
       throw failure;
     } finally {
+      process.off("SIGINT", this.onSignal);
+      process.off("SIGTERM", this.onSignal);
       // Destroying the connection releases all its session locks even after an error.
       this.lock.release(true);
     }

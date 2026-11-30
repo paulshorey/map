@@ -1187,6 +1187,9 @@ command instead of running with the defaults.
 
 ## Daily geocoding quota
 
+If a pause is acknowledged while the last request reports its daily quota, the worker stores
+the run as paused. The import queue waits for an explicit resume.
+
 LocationIQ's free plan allows 5,000 requests a day (2 a second, 60 a minute) and resets at
 00:00 UTC; unsuccessful requests are not charged. Every real forward request is
 reserved first in `research_provider_daily_usage`, shared by all managed and standalone
