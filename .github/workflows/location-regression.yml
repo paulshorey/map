@@ -49,11 +49,8 @@ jobs:
       - run: pnpm --filter @lib/db-map db:migrate
       - run: pnpm --filter @lib/db-map check-types
       - run: pnpm --filter @lib/db-map ingest:test-location-assessment
-      - run: pnpm --filter @lib/db-map ingest:test-location-assessment:integration
-      - run: pnpm --filter @lib/db-map ingest:test-match-lock:integration
-      - run: pnpm --filter @lib/db-map ingest:test-drop-unlocated:integration
-      - run: pnpm --filter @lib/db-map ingest:test-occurrences:integration
-      - run: pnpm --filter @lib/db-map ingest:test-rebuild-canonicals:integration
+      - name: Regressions against the isolated PostgreSQL
+        run: pnpm --filter @lib/db-map test:integration
       - name: Location, resume, and unnamed campground regressions
         run: >-
           pnpm --filter @lib/db-map exec tsx --test
