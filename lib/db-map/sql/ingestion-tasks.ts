@@ -308,11 +308,18 @@ export async function recordIssue(
     ],
   );
 }
-export async function failTask(
+/**
+ * Return a claimed task to the resumable `paused` state: its record was interrupted, or the
+ * run is stopping for a failure that is not this record's. No issue is recorded; the next
+ * execution makes it pending again.
+ */
+export async function pauseTask(db: Pool, claim: TaskClaim) {
+  await setClaimedState(db, claim, "paused");
+}
+async function setClaimedState(
   db: Pool,
   claim: TaskClaim,
-  error: { message: string; code?: string },
-  quarantine: boolean,
+  state: "paused" | "quarantined",
 ) {
   await db.query(
     `UPDATE research_ingest_tasks SET state=$6,updated_at=now() WHERE run_id=$1 AND source_record_id=$2 AND stage=$3 AND claim_token=$4 AND execution_id=$5`,
@@ -322,9 +329,17 @@ export async function failTask(
       claim.stage,
       claim.claim_token,
       claim.execution_id,
-      quarantine ? "quarantined" : "paused",
+      state,
     ],
   );
+}
+export async function failTask(
+  db: Pool,
+  claim: TaskClaim,
+  error: { message: string; code?: string },
+  quarantine: boolean,
+) {
+  await setClaimedState(db, claim, quarantine ? "quarantined" : "paused");
   if (quarantine)
     await recordIssue(
       db,

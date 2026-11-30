@@ -1,3 +1,4 @@
+import { isInterruptionStopReason } from "../../scripts/ingest/interruption.js";
 export type Coverage =
   | "unstarted"
   | "partial"
@@ -37,6 +38,7 @@ export interface Evidence {
     pipeline_versions: Record<string, string>;
     category_slug: string;
     stop_requested: boolean;
+    stop_reason?: string | null;
     fatal_error: string | null;
   } | null;
 }
@@ -101,6 +103,13 @@ export function assessFile(e: Evidence, now = Date.now()) {
       "Inspect changed observations/artifacts; start an explicit repair run";
   else if (e.normalization_failed)
     next = "Inspect normalization errors; fix cause and resume";
+  // Paused because someone asked: nothing failed, so there is nothing to diagnose.
+  else if (
+    run &&
+    execution === "paused" &&
+    isInterruptionStopReason(run.stop_reason)
+  )
+    next = "Paused on request; resume its original scope";
   else if (
     run &&
     [

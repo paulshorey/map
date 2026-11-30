@@ -13,6 +13,7 @@ import {
   jobPath,
   atomicJson,
   listJobs,
+  serialWrites,
 } from "./supervisor-state.js";
 
 test("supervisor status checks exact local job PIDs", async () => {
@@ -167,4 +168,48 @@ test("native watch allows uncapped continuous imports and validates optional lim
     ["watch", "--", ...args, "--unlimited"],
   ])
     assert.throws(() => parseSupervisorArgs(bad));
+});
+test("a stop someone asked for is a pause; a failed run and health stops are not", () => {
+  assert.equal(terminalOutcome(2, "operator_stop", "paused"), "paused");
+  assert.equal(terminalOutcome(2, "supervisor_signal", "paused"), "paused");
+  // The run had already failed when the stop arrived: the failure is kept.
+  assert.equal(terminalOutcome(2, "operator_stop", "failed"), "needs_attention");
+  assert.equal(terminalOutcome(1, "supervisor_signal", "failed"), "needs_attention");
+  for (const reason of ["health_probe_failed", "stale_heartbeat_at_hourly_check", "wall_clock_limit"])
+    assert.equal(terminalOutcome(2, reason, "paused"), "needs_attention", reason);
+  // A worker that paused by itself (ingest:pause, maintenance) reports its stored status.
+  assert.equal(terminalOutcome(2, undefined, "paused"), "paused");
+  // A requested stop is reported as a pause only for a run stored as paused: a worker that
+  // had to be killed leaves it running, and an unreadable run proves nothing.
+  for (const reason of ["operator_stop", "supervisor_signal"]) {
+    assert.equal(terminalOutcome(null, reason, "running"), "needs_attention", reason);
+    assert.equal(terminalOutcome(null, reason, undefined), "needs_attention", reason);
+    assert.equal(terminalOutcome(0, reason, "succeeded", new Date()), "needs_attention", reason);
+  }
+});
+test("one failed job-file write does not fail the writes after it", async () => {
+  let calls = 0;
+  const persist = serialWrites(async () => {
+    if (++calls === 2) throw new Error("ENOSPC");
+  });
+  await persist();
+  await assert.rejects(persist(), /ENOSPC/);
+  // The third write runs and succeeds; before, the chain stayed rejected without trying.
+  await persist();
+  assert.equal(calls, 3);
+  // Writes stay ordered, and settled() waits for a failing one without throwing.
+  const order: number[] = [];
+  let n = 0;
+  const ordered = serialWrites(async () => {
+    const mine = ++n;
+    await new Promise((resolve) => setTimeout(resolve, mine === 1 ? 20 : 0));
+    order.push(mine);
+    if (mine === 2) throw new Error("failed write");
+  });
+  const first = ordered();
+  const second = ordered();
+  second.catch(() => undefined);
+  await ordered.settled();
+  await first;
+  assert.deepEqual(order, [1, 2]);
 });

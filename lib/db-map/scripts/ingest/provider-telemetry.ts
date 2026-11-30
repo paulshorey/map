@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { currentAttempt, errorDetails } from "./execution.js";
 import { llmLimiter } from "./concurrency.js";
 import { withDatabaseOperation } from "./database-telemetry.js";
+import { interruption } from "./interruption.js";
 type Context = NonNullable<ReturnType<typeof currentAttempt>>;
 export interface ProviderCall {
   id: string;
@@ -206,11 +207,17 @@ export async function endProviderCall(
       outcome: result.error ? "failed" : "succeeded",
     });
   } catch (error) {
-    throw attributeFailure(
+    const failure = attributeFailure(
       call,
       error,
       "result_recording_failed",
       result.error,
     );
+    // A call refused because the run is stopping was never sent. A result row that cannot
+    // be written must not replace that refusal with a database error, which would record
+    // the record as failed. The lifecycle journal above keeps the database error, and the
+    // caller rethrows the refusal.
+    if (interruption(result.error) === "stopped") return;
+    throw failure;
   }
 }

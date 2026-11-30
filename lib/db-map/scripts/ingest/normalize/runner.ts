@@ -1,4 +1,6 @@
-import { currentAttempt, artifactTransaction } from "../execution.js";
+import { currentAttempt, artifactTransaction, errorDetails } from "../execution.js";
+import { interruption, isInterruption } from "../interruption.js";
+import { isTransientProviderError } from "../provider-recovery.js";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { ingestConfig } from "../config.js";
@@ -327,6 +329,59 @@ async function finishRequest(
   );
 }
 
+/**
+ * A request refused before it was sent (the execution had stopped admitting provider
+ * calls) never happened: remove its audit row instead of recording a failed request, so it
+ * neither counts as a failure nor uses the run's request allowance. Returns whether it did.
+ * A request aborted in flight was sent and keeps its row.
+ */
+export async function discardUnsentRequest(
+  db: Pool,
+  requestId: string,
+  error: unknown,
+): Promise<boolean> {
+  if (interruption(error) !== "stopped") return false;
+  await db.query(
+    `DELETE FROM research_normalization_requests WHERE id = $1 AND status = 'started'`,
+    [requestId],
+  )
+    // A cleanup that fails must not replace the interruption with a database error, which
+    // would label this record failed. The row then stays `started`, which is not a failure.
+    .catch((failure) =>
+      currentAttempt()?.execution.journal("unsent_request_not_discarded", {
+        request_id: requestId,
+        error: errorDetails(failure),
+      }),
+    );
+  return true;
+}
+
+/**
+ * When normalizing a record was interrupted rather than failed, hand its job back
+ * unattempted and leave `normalization_state` exactly as it was. Returns whether the error
+ * was an interruption; the caller rethrows it so the task waits for the resume.
+ */
+export async function releaseInterruptedNormalization(
+  db: Pool,
+  jobId: string,
+  error: unknown,
+  abort: AbortSignal | undefined = currentAttempt()?.execution.abortController
+    .signal,
+): Promise<boolean> {
+  if (!isInterruption(error, abort)) return false;
+  await db
+    .query(
+      `UPDATE research_pipeline_jobs SET status='pending', attempts=GREATEST(attempts-1,0),
+         claim_token=NULL, lease_owner=NULL, lease_expires_at=NULL,
+         error_class=NULL, error=NULL, completed_at=NULL, next_retry_at=NULL
+       WHERE id=$1 AND status='leased'`,
+      [jobId],
+    )
+    // After an abort the database may be unreachable; the lease then simply expires.
+    .catch(() => undefined);
+  return true;
+}
+
 export async function callNormalizer(
   db: Pool,
   row: NormalizeRow,
@@ -403,6 +458,7 @@ export async function callNormalizer(
     await finishRequest(db, requestId, result, parsed);
     return { output, result, requestId, compactBgciRepair: false };
   } catch (error) {
+    if (await discardUnsentRequest(db, requestId, error)) throw error;
     await finishRequest(db, requestId, result, parsed, error);
     const incompleteOutput = error instanceof LlmError && !error.status && !error.retryable &&
       /Completion truncated|Empty final/.test(error.message) && error.result;
@@ -466,6 +522,8 @@ export async function callNormalizer(
       );
       return { output, result: repairResult, requestId: repairId, compactBgciRepair: Boolean(compactPacket) };
     } catch (repairError) {
+      if (await discardUnsentRequest(db, repairId, repairError))
+        throw repairError;
       await finishRequest(
         db,
         repairId,
@@ -1098,9 +1156,20 @@ export async function runHybridNormalize(
         `normalize ok ${row.source_record_id}${row.name ? ` "${row.name.replace(/"/g, "'")}"` : ""} (${resolved.status})`,
       );
     } catch (error) {
+      // Interrupted, not failed: the record keeps its state and waits for the resume.
+      if (await releaseInterruptedNormalization(db, jobId, error)) throw error;
       stats.failed++;
       stats.processed++;
-      if (!opts.shadow && !(opts.noLlm && row.active_normalization_id))
+      // A managed run retries a transient provider error for this same record. Until that
+      // recovery gives up the record has not failed, and a run that stops during the
+      // cooldown must not leave it labelled failed.
+      const recovering =
+        Boolean(currentAttempt()) && isTransientProviderError(error);
+      if (
+        !recovering &&
+        !opts.shadow &&
+        !(opts.noLlm && row.active_normalization_id)
+      )
         await db.query(
           `UPDATE research_pois SET normalization_state = CASE WHEN active_normalization_id IS NULL THEN 'failed' ELSE 'active_stale' END WHERE id = $1`,
           [row.id],

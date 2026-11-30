@@ -45,6 +45,7 @@ Paths below are relative to `scripts/ingest/` unless shown otherwise.
 | Execution history, locking, heartbeat, pause            | `execution.ts`, `pause.ts`, `recovery.integration.ts`                                             |
 | Pending work selection and batched cache reuse          | `work-queue.ts`, `work-queue.integration.ts`                                                      |
 | Process discovery, stop-and-wait, maintenance admission | `control.ts`, `../../sql/ingestion-control.ts`, `control.test.ts`, `control.integration.ts`       |
+| Telling an interruption (pause, stop, abort) from a failure | `interruption.ts`; every stage and report classifies with it, never by error text             |
 | Source/file resolution, stable IDs, parsing             | `source-file.ts`, `sources.ts`, `extractors/`, `io.ts`                                            |
 | Taxonomy and provider configuration                     | `taxonomy.ts`, `config.ts`, `providers/`                                                          |
 | Normalization selection, caching, activation            | `normalize/runner.ts`                                                                             |

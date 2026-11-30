@@ -15,6 +15,7 @@ import {
   finishTask,
   type TaskClaim,
 } from "../../sql/ingestion-tasks.js";
+import { interruption, isInterruptionStopReason } from "./interruption.js";
 
 export type Outcome =
   | "succeeded"
@@ -122,6 +123,21 @@ export const errorDetails = (error: unknown) => ({
       : undefined,
 });
 
+/**
+ * Whether one failed heartbeat may be retried at the next beat instead of ending the run.
+ * Only a cancelled statement qualifies (PostgreSQL 57014: the 10 s statement timeout on a
+ * busy database): the lock connection, and so the source lock, is intact. Any other error,
+ * or a second timeout in a row, stops the run as before.
+ */
+export function heartbeatFailureTolerated(
+  error: unknown,
+  consecutiveFailures: number,
+) {
+  return (
+    consecutiveFailures < 2 && (error as { code?: string })?.code === "57014"
+  );
+}
+
 /** Session lock is held for the entire invocation, including provider calls. */
 export async function lockSource(
   db: Pool,
@@ -157,6 +173,7 @@ export class Execution {
   private signals = 0;
   private completed = new Map<string, Map<string, AttemptResult>>();
   private closed = false;
+  private outcome?: { status: string; reason: string };
   readonly logPath: string;
   private onSignal = (signal: string) => {
     this.journal("signal", { signal });
@@ -280,12 +297,21 @@ export class Execution {
       );
       process.exit(1);
     });
+    let heartbeatFailures = 0;
     execution.timer = setInterval(() => {
       execution.pulse = execution.pulse
-        .then(() => execution.heartbeat())
+        .then(async () => {
+          await execution.heartbeat();
+          heartbeatFailures = 0;
+        })
         .catch((error) => {
+          if (heartbeatFailureTolerated(error, ++heartbeatFailures)) {
+            execution.journal("heartbeat_retry", errorDetails(error));
+            return;
+          }
           execution.journal("heartbeat_failed", errorDetails(error));
-          execution.heartbeatError = error;
+          // The first loss is the cause; later beats still queued must not replace it.
+          execution.heartbeatError ??= error;
           execution.abortController.abort(error);
           execution.stopped = true;
           execution.stopReason = "heartbeat_failed";
@@ -511,6 +537,45 @@ export class Execution {
       return result;
     } catch (error) {
       this.completed.get(stage)?.delete(target);
+      const interrupted = interruption(error, this.abortController.signal);
+      if (interrupted) {
+        // The record did not fail: it was refused or cut short because the execution is
+        // stopping. No failure row; the caller returns its task to the resumable state.
+        const reason =
+          this.stopReason ||
+          (interrupted === "aborted" ? "execution_aborted" : "stopped");
+        this.journal("attempt_interrupted", {
+          id,
+          stage,
+          target,
+          interruption: interrupted,
+          reason,
+          // What a cut-short record threw may be a failure of its own that the abort hid.
+          // It is kept here, in the private journal, and shows again when the record is
+          // retried on resume; the abort's cause itself is recorded once, on the execution.
+          error:
+            interrupted === "aborted" &&
+            error !== this.abortController.signal.reason
+              ? errorDetails(error)
+              : undefined,
+        });
+        await this.db
+          .query(
+            `UPDATE research_ingest_attempts SET status=$2,output=$3,finished_at=now()
+            WHERE id=$1 AND status='running'`,
+            [
+              id,
+              interrupted === "stopped" ? "paused" : "interrupted",
+              JSON.stringify({ status: "paused", reason, interruption: interrupted }),
+            ],
+          )
+          // An abort can follow a lost database. The next execution then labels the row
+          // interrupted; the error that matters is the one being rethrown.
+          .catch((failure) =>
+            this.journal("attempt_interruption_unrecorded", errorDetails(failure)),
+          );
+        throw error;
+      }
       this.journal("attempt_failed", {
         id,
         stage,
@@ -525,20 +590,44 @@ export class Execution {
       throw error;
     }
   }
+  /**
+   * Stores the terminal status once and returns what was stored, which differs from what
+   * was asked when the heartbeat had failed. A later call changes nothing and returns the
+   * same outcome, or undefined when the first call could not store it.
+   */
   async finish(status: string, reason: string, error?: unknown) {
-    if (this.closed) return;
+    if (this.closed) return this.outcome;
     this.closed = true;
-    this.journal("execution_finished", {
-      status,
-      reason,
-      error: error ? errorDetails(error) : undefined,
-    });
     clearInterval(this.timer);
     await this.pulse;
-    process.off("SIGINT", this.onSignal);
-    process.off("SIGTERM", this.onSignal);
+    // A heartbeat that failed for good aborted the execution. A stage can see only the stop
+    // flag and return as if it had been paused; the run did not pause, it lost its
+    // heartbeat, and must not be stored as a resumable pause. However the loss surfaced, it
+    // is stored under one reason. Another failure keeps its own cause; finished work stays
+    // finished.
+    if (
+      this.heartbeatError &&
+      status !== "succeeded" &&
+      (!error || error === this.heartbeatError)
+    ) {
+      status = "failed";
+      reason = "heartbeat_failed";
+      error = this.heartbeatError;
+    }
     try {
       await this.lock.query("BEGIN");
+      if (status === "waiting_budget") {
+        // A pause can commit between the last heartbeat and the quota response. Serialize
+        // this decision with pauseIngestion so an acknowledged pause cannot auto-resume.
+        const { rows } = await this.lock.query(
+          "SELECT stop_requested FROM research_ingest_runs WHERE id=$1 FOR UPDATE",
+          [this.runId],
+        );
+        if (isInterruptionStopReason(this.stopReason) || rows[0]?.stop_requested) {
+          status = "paused";
+          reason = isInterruptionStopReason(this.stopReason) ? this.stopReason : "pause_requested";
+        }
+      }
       await this.lock.query(
         `UPDATE research_ingest_executions SET status=$2,stop_reason=$3,
         error=$4,finished_at=now(),heartbeat_at=now() WHERE id=$1`,
@@ -560,12 +649,23 @@ export class Execution {
         ],
       );
       await this.lock.query("COMMIT");
+      // Only a committed outcome is reported as stored.
+      this.outcome = { status, reason };
+      this.journal("execution_finished", {
+        status,
+        reason,
+        error: error ? errorDetails(error) : undefined,
+      });
     } catch (failure) {
+      this.journal("execution_finish_failed", { status, reason, error: errorDetails(failure) });
       await this.lock.query("ROLLBACK").catch(() => undefined);
       throw failure;
     } finally {
+      process.off("SIGINT", this.onSignal);
+      process.off("SIGTERM", this.onSignal);
       // Destroying the connection releases all its session locks even after an error.
       this.lock.release(true);
     }
+    return this.outcome;
   }
 }

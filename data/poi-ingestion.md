@@ -118,7 +118,9 @@ Three distinct questions need distinct evidence:
 | `research_pipeline_jobs`                                     | Older mutable normalization job state. Useful diagnostic evidence, but not the execution history or managed resume authority.                    |
 
 Attempts are inserted as `running` before work. They finish as `succeeded`, `reused`,
-`skipped`, `failed`, `blocked`, `waiting_budget`, or `paused`. When a replacement worker
+`skipped`, `failed`, `blocked`, `waiting_budget`, or `paused`. A record refused or cut short
+because the run was stopping finishes as `paused` or `interrupted`, never `failed` (see
+[interruptions](#interruptions-are-not-failures)). When a replacement worker
 owns the source lock, unfinished attempts of the resumed run become `interrupted` and retries
 append new attempts. Completed record attempts are skipped on resume while their outputs remain valid; missing or changed downstream outputs are checked again, then recomputed where supported or reported as blocked. Report/verify rerun.
 The JSON output from an attempt identifies its normalization, geocode, embedding, canonical,
@@ -609,6 +611,39 @@ on the next five-second heartbeat. The current provider request/transaction is a
 finish; this is not instantaneous cancellation. A second signal exits immediately.
 Provider adapters have request timeouts, but retries may extend the total wait.
 
+#### Interruptions are not failures
+
+A record is interrupted when the execution stops admitting its provider call (a pause,
+maintenance, a handled signal, a supervisor stop, a quota or budget stop, or a stop caused by
+a failure elsewhere) or when the execution aborts while the record is in flight.
+`scripts/ingest/interruption.ts` is the one classifier; stages do not match error text.
+
+- The record keeps the state it had: `normalization_state` is untouched, its task becomes
+  `paused` (pending again on resume) and it is never quarantined or counted toward the
+  ten-in-a-row systemic stop.
+- Its attempt finishes as `paused` (refused before anything was sent) or `interrupted` (cut
+  short by an abort), not `failed`. A normalization request that was never sent leaves no
+  request row, so it is neither a failed request nor part of `--max-llm-requests`. A
+  request aborted in flight was sent and keeps its row.
+- A run whose whole-run stage (consolidation) was refused ends `paused` with the stop's
+  reason. An abort still fails the run once, for the abort's own cause.
+- A run paused on request (`pause_requested`, `SIGTERM`, `SIGINT`) is resumable without
+  diagnosis. The import queue stops as `stopped`, not `needs_attention`, and `resume`
+  continues the same run after maintenance has ended. The queue never resumes by itself a
+  run it watched being paused. A queue that is started on, or later reaches, a file whose
+  earlier full run is paused on request adopts that run and resumes it, because listing the
+  file asks for it to be imported; remove the file from the plan to keep it paused. A pause
+  at the run's own provider caps or a `--stop-after` target still needs a decision.
+- A supervisor stopped on request (`ingest:supervise stop` or a signal) reports `paused`
+  only when the run is stored as `paused`; a worker that had to be killed, or whose run
+  cannot be read, is `needs_attention`.
+- A run that lost its heartbeat for good ends `failed` with reason `heartbeat_failed`, also
+  when the stage that was running only saw the stop and returned as if paused. Another
+  failure that ended the run first keeps its own reason.
+
+One failed heartbeat statement (a 10 s statement timeout on a busy database) is retried at
+the next beat; a second in a row, or any connection error, still ends the run.
+
 Each managed invocation owns a PostgreSQL session advisory lock for its source. Heartbeats
 use that connection; losing it terminates the worker. The matcher also holds its
 global match guard during match/consolidation work. Locks protect managed workers; avoid
@@ -1014,6 +1049,8 @@ otherwise the most recent. Status such as upcoming, ongoing, or past is derived 
   plain import to finish"); a plain full import is refused while a queue is active or waiting. If an import's lock connection drops,
   the import exits at once (resume it later) rather than run unfenced. A confirmed `stop --now`
   is recorded as an operator stop;
+- a run paused on request during its import (`ingest:pause`, `ingest:control stop`,
+  maintenance, a handled signal) stops the queue as `stopped`; `resume` continues the same run;
 - an unfinished earlier run of a file is adopted automatically only if it stopped at the daily
   geocoding quota or by an operator stop (and resumes with its saved limits); anything else,
   including a run stopped at its own provider caps, stops the queue for a decision. Files the
@@ -1116,6 +1153,9 @@ geocoder, not of unlucky records. To bring a dropped record back, fix its captur
 lookup and import the file again as a new run.
 
 ## Daily geocoding quota
+
+If a pause is acknowledged while the last request reports its daily quota, the worker stores
+the run as paused. The import queue waits for an explicit resume.
 
 LocationIQ's free plan allows 5,000 requests a day (2 a second, 60 a minute) and resets at
 00:00 UTC; unsuccessful requests are not charged. Every real forward request is

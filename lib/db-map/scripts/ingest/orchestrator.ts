@@ -35,6 +35,7 @@ import {
   type ResolvedSourceFile,
 } from "./source-file.js";
 import { getExtractor } from "./sources.js";
+import { isInterruptionStopReason, pausesRun } from "./interruption.js";
 import type { RawRecord } from "./types.js";
 import { rebuildCanonicalPoi } from "./merge.js";
 
@@ -1600,11 +1601,15 @@ export async function runOrchestration(
               [ctx.runId, JSON.stringify({ ...quota, execution_id: ex.id, at: new Date().toISOString() })],
             );
           }
-          ex.stopReason = quotaStop.value ? "provider_daily_quota" : "provider_budget";
+          if (!isInterruptionStopReason(ex.stopReason))
+            ex.stopReason = quotaStop.value ? "provider_daily_quota" : "provider_budget";
         }
         return result;
       },
     });
+    // A heartbeat lost as the last record finished stops the run like a pause would; it
+    // must end as the failure it is, not as a pause named heartbeat_failed.
+    ex.check();
     if (schedule.budget || schedule.partial || schedule.paused) {
       finalStatus = schedule.budget
         ? "waiting_budget"
@@ -1715,6 +1720,17 @@ export async function runOrchestration(
       [ctx.runId, JSON.stringify(PIPELINE_VERSIONS), ex.id],
     );
   } catch (error) {
+    // A whole-run stage (consolidation) refused because the execution is stopping was
+    // interrupted, not broken: the run pauses with the stop's own reason and resumes later.
+    const abort = ex.abortController.signal;
+    if (pausesRun(error, abort)) {
+      finalStatus = "paused";
+      reason = ex.stopReason || "interrupted";
+      return;
+    }
+    // An abort is different: the run fails for whatever aborted it, even when the error
+    // that surfaced is only a call the abort caused to be refused.
+    if (abort.aborted && pausesRun(error)) error = abort.reason ?? error;
     finalStatus = "failed";
     const code = (error as { code?: string })?.code;
     // Deliberate stops keep their own name so status and the queue can tell them apart.
@@ -1732,16 +1748,21 @@ export async function runOrchestration(
         console.error("Review-flag refresh failed (run ingest:review-flags --refresh):", error),
       );
     // Catch already finalized failures above; successful/paused returns finalize here.
-    await ex.finish(finalStatus, reason);
+    // A lost heartbeat changes what is stored: report what was stored, not the plan.
+    const stored = await ex.finish(finalStatus, reason);
+    if (stored) ({ status: finalStatus, reason } = stored);
     console.log(
       `Run ${ctx.runId}: ${reason}. Inspect: pnpm --filter @lib/db-map ingest:status --run ${ctx.runId}`,
     );
-    if (quotaStop.value)
+    if (quotaStop.value && finalStatus === "waiting_budget")
       console.log(
         `Daily geocoding quota reached; it resets at ${String(quotaStop.value.resets_at)}. Completed work is kept. ` +
           // No --unlimited: it would clear operator limits saved on a capped run.
           `Resume after the reset: pnpm --silent --filter @lib/db-map ingest:supervise start -- --resume ${ctx.runId}`,
       );
-    if (finalStatus !== "succeeded") process.exitCode = 2;
+    // Failure exits 1, also when it was only discovered while finishing; every other
+    // unfinished outcome exits 2.
+    if (finalStatus !== "succeeded")
+      process.exitCode = finalStatus === "failed" ? 1 : 2;
   }
 }

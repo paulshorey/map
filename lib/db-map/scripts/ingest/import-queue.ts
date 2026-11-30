@@ -40,6 +40,7 @@ import { atomicJson, jobPath, UUID } from "./supervisor-state.js";
 import { queueItem } from "../../lib/ingestion/queue.js";
 import { PIPELINE_VERSIONS, compatibleCheckpointVersions } from "./pipeline-versions.js";
 import { assertValidCategory } from "./taxonomy.js";
+import { isInterruptionStopReason } from "./interruption.js";
 import {
   IMPORT_QUEUE_ENV,
   IMPORT_QUEUE_LOCK,
@@ -344,8 +345,8 @@ async function continuationSafe(
   // A run stopped at its own provider caps (provider_budget) needs an operator decision.
   const safe =
     (r.status === "waiting_budget" && r.stop_reason === "provider_daily_quota") ||
-    (r.status === "paused" &&
-      ["operator_stop", "SIGTERM", "SIGINT", "supervisor_signal"].includes(r.stop_reason ?? "")) ||
+    // Paused on request (ingest:pause, ingest:control stop, maintenance, a handled signal).
+    (r.status === "paused" && isInterruptionStopReason(r.stop_reason)) ||
     // A run that only lost its connection keeps its checkpoints and resumes as it was.
     (allowConnectivity && (await failedOnConnectivity(runId)));
   return { safe, detail: `${r.status}${r.stop_reason ? ` (${r.stop_reason})` : ""}` };
@@ -491,12 +492,15 @@ async function superviseWatch(q: QueueState, entry: QueueEntry, args: string[], 
 export function classifyResult(r: {
   outcome: string;
   stopReason?: string;
+  /** The run's stored status, when the supervisor could read it. */
+  runStatus?: string;
   coverage: string | null;
   runId: string | null;
   quickQuotaPauses: number;
 }):
   | { action: "advance" }
   | { action: "wait_quota" }
+  | { action: "stopped"; reason: string }
   | { action: "attention"; reason: string } {
   if (r.outcome === "succeeded")
     return r.coverage === "complete"
@@ -512,6 +516,20 @@ export function classifyResult(r: {
           reason: "Daily geocoding quota was exhausted again right after resuming; check ingest:quota",
         }
       : { action: "wait_quota" };
+  // A pause someone asked for (ingest:pause, ingest:control stop, maintenance, a signal the
+  // worker handled) is not a failure: the run kept its checkpoints, so the queue stops and
+  // `resume` continues the same run. Any other pause (a --stop-after, the run's own provider
+  // caps) still needs a decision.
+  if (
+    r.outcome === "paused" &&
+    r.runStatus === "paused" &&
+    r.runId &&
+    isInterruptionStopReason(r.stopReason)
+  )
+    return {
+      action: "stopped",
+      reason: `Paused on request (${r.stopReason}); run ${r.runId} resumes from its checkpoints`,
+    };
   return {
     action: "attention",
     reason:
@@ -833,10 +851,20 @@ export async function runQueue(id: string) {
         const step = classifyResult({
           outcome: entry.outcome,
           stopReason: evidence.stop_reason,
+          runStatus: evidence.status,
           coverage: entry.coverage,
           runId: entry.run_id,
           quickQuotaPauses: entry.quick_quota_pauses ?? 0,
         });
+        // A requested pause stops the queue without asking for a diagnosis. A worker that
+        // is halting after losing its lock keeps that reason.
+        if (step.action === "stopped") {
+          entry.status = "stopped";
+          entry.reason = lockLost ? `Stopped: ${haltReason} (${step.reason})` : step.reason;
+          q.status = "stopped";
+          q.message = `${entry.file}: ${entry.reason}`;
+          return;
+        }
         if (step.action === "advance") {
           entry.status = "succeeded";
           entry.finished_at = new Date().toISOString();

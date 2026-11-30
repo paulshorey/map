@@ -81,3 +81,24 @@ test("a lost database connection is recognised; provider and other failures are 
   ])
     assert.equal(isConnectivityError(error, db), false, JSON.stringify(error));
 });
+
+test("a requested pause stops the queue for a plain resume; other pauses still need a decision", () => {
+  const paused = { ...base, outcome: "paused", runStatus: "paused" };
+  for (const stopReason of ["pause_requested", "SIGTERM", "SIGINT"]) {
+    const step = classifyResult({ ...paused, stopReason });
+    assert.equal(step.action, "stopped", stopReason);
+    assert.match((step as { reason: string }).reason, /run run resumes from its checkpoints/);
+  }
+  // The run's own caps and stage targets are decisions, not interruptions.
+  for (const stopReason of ["provider_budget", "stop_after_normalize", "operator_reconciled_absent_worker", undefined])
+    assert.equal(classifyResult({ ...paused, stopReason }).action, "attention", String(stopReason));
+  // A pause is trusted only when the run is stored as paused and can be resumed.
+  assert.equal(classifyResult({ ...paused, stopReason: "SIGTERM", runStatus: "running" }).action, "attention");
+  assert.equal(classifyResult({ ...paused, stopReason: "SIGTERM", runStatus: undefined }).action, "attention");
+  assert.equal(classifyResult({ ...paused, stopReason: "SIGTERM", runId: null }).action, "attention");
+  // A failure is never read as a pause.
+  assert.equal(
+    classifyResult({ ...base, outcome: "needs_attention", runStatus: "failed", stopReason: "SIGTERM" }).action,
+    "attention",
+  );
+});
