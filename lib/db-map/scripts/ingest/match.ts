@@ -1,6 +1,12 @@
 import { ensureLocationAssessment } from "../../sql/location-assessments.js";
 import { PIPELINE_VERSIONS } from "./pipeline-versions.js";
-import { CANONICAL_WRITER_LOCK } from "../../lib/ingestion/locks.js";
+import {
+  CANONICAL_WRITER_LOCK,
+  holdCanonicalWriters,
+  releaseCanonicalWriters,
+  releaseMatchGuard,
+  tryMatchGuard,
+} from "../../lib/ingestion/locks.js";
 import { canonicalLane } from "./concurrency.js";
 import { currentAttempt } from "./execution.js";
 import { finishTask } from "../../sql/ingestion-tasks.js";
@@ -47,7 +53,6 @@ import { websiteIdentity } from "./match/denylist.js";
 import { assertNoOutdatedSources, assertRecordsCurrent } from "./staleness.js";
 import { LlmError } from "./providers/llm.js";
 
-const ADVISORY_LOCK_ID = 0x5018a;
 const MATCHER_VERSION = PIPELINE_VERSIONS.matcher;
 const DEFAULT_RADIUS_M = 300;
 const RADIUS_BY_SLUG: Record<string, number> = {
@@ -1467,14 +1472,6 @@ async function applyDecision(
   return canonicalId;
 }
 
-async function tryLock(client: PoolClient): Promise<boolean> {
-  const { rows } = await client.query<{ locked: boolean }>(
-    `SELECT pg_try_advisory_lock($1) AS locked`,
-    [ADVISORY_LOCK_ID],
-  );
-  return rows[0]?.locked === true;
-}
-
 function installShutdownHandler(signal: ShutdownSignal): () => void {
   const onSigint = () => {
     signal.count++;
@@ -1513,9 +1510,11 @@ async function runMatchInternal(
     consolidated: 0,
     stopped: false,
   };
+  // A session lock that could not be released must not go back to the pool with its connection.
+  let sessionLocksReleased = true;
 
   try {
-    if (!(await tryLock(client))) {
+    if (!(await tryMatchGuard(client))) {
       throw new Error("Another ingest:match process is already running.");
     }
 
@@ -1527,6 +1526,10 @@ async function runMatchInternal(
     if (opts.recluster) {
       await client.query("BEGIN");
       try {
+        // The match guard excludes other matchers only; canonical writers need this lock.
+        await client.query("SELECT pg_advisory_xact_lock($1)", [
+          CANONICAL_WRITER_LOCK,
+        ]);
         const reset = await resetClusters(client, opts.keepDecisions);
         await client.query("COMMIT");
         console.log(
@@ -1646,17 +1649,36 @@ async function runMatchInternal(
     }
 
     if (opts.consolidate && !shutdown.requested) {
-      stats.consolidated = await runConsolidation(client, {
-        dryRun: opts.dryRun,
-        noLlm: opts.noLlm,
-        strictLlm: opts.strictLlm,
-        shouldStop: () => shutdown.requested,
-      });
+      // Each pass plans from one read of the canonicals and applies the plans in later
+      // transactions without rechecking them, so writers in other processes stay out for
+      // the whole sweep.
+      // An acquisition that fails here may still be granted by the server, so the connection
+      // counts as holding the lock until the release below succeeds.
+      sessionLocksReleased = false;
+      try {
+        await holdCanonicalWriters(client);
+        stats.consolidated = await runConsolidation(client, {
+          dryRun: opts.dryRun,
+          noLlm: opts.noLlm,
+          strictLlm: opts.strictLlm,
+          shouldStop: () => shutdown.requested,
+        });
+      } finally {
+        try {
+          await releaseCanonicalWriters(client);
+          sessionLocksReleased = true;
+        } catch {
+          // The connection is closed instead of returned to the pool.
+        }
+      }
     }
 
     if (opts.gcOrphans && !shutdown.requested) {
       await client.query("BEGIN");
       try {
+        await client.query("SELECT pg_advisory_xact_lock($1)", [
+          CANONICAL_WRITER_LOCK,
+        ]);
         stats.garbageCollected = await gcOrphanCanonicals(client, opts.dryRun);
         if (opts.dryRun) {
           await client.query("ROLLBACK");
@@ -1676,11 +1698,12 @@ async function runMatchInternal(
     }
   } finally {
     try {
-      await client.query(`SELECT pg_advisory_unlock($1)`, [ADVISORY_LOCK_ID]);
+      await releaseMatchGuard(client);
     } catch {
-      // Connection may already be closing; nothing useful to do.
+      sessionLocksReleased = false;
     }
-    client.release();
+    // Closing the connection is what releases a session lock it still holds.
+    client.release(!sessionLocksReleased);
   }
 
   stats.stopped = shutdown.requested;

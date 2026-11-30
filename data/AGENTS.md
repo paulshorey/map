@@ -8,7 +8,10 @@ Research notes, POI source files, ingestion references, and staged import data. 
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
 | `poi-ingestion.md`             | Deep-dive guide for the implemented staged POI ingestion pipeline.                                                     |
 | `poi/{category}/`              | Source files and notes per POI category.                                                                               |
-| `import-data/`                 | Legacy JSON arrays ready for direct `pnpm db:import:json`.                                                             |
+| `ingestion-agents.md`          | How agents run imports: the import queue, bounded smokes and supervision.                                              |
+| `import-plans/`                | Ordered file plans for `ingest:import-queue start --plan`.                                                             |
+| `import-data/`                 | Legacy JSON arrays ready for direct `pnpm db:import:json`. Not present in the repository; create it when needed.       |
+| `poi-examples/`, `poi-ideas/`  | Example `NewPoi` records, and exploratory source notes and raw files.                                                  |
 | `poi-research/`                | Research notes for sources and categories.                                                                             |
 | `poi-research/capture-spec.md` | Required reading before mining new sources: raw data capture format that the generic extractor ingests with zero code. |
 

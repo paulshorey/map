@@ -94,6 +94,18 @@ Source files and research notes live under `data/poi/`. Folder-specific instruct
   binaries. Cloud agent hosts should run `bash scripts/agent-env.sh setup`.
 - Before launch, baseline-style migrations may still be rewritten for a greenfield DB. After
   launch, migrations should be append-only.
+- One applied migration was rewritten this way. Commit `9633ff8` (2026-09-21) changed the path
+  check in `202609201443__ingestion_inventory.sql` from `docs/poi/%` to `poi/%`. A database
+  that applied the earlier text records checksum
+  `37c7a17a2e01e87e54c468c2d3484565f87d740ca7953e2ef5d078ea9adca2b0` in
+  `schema_migrations_cursor`; the file now hashes to
+  `37e4cce61fdf4c092e9336b530831dc4530c485fcca7689c61a061b8bfb2b193`. `db:migrate` stops there
+  with `Checksum mismatch for applied migration`, before it reaches the two later files that
+  move capture paths to `data/poi/` (`202609272216__inventory_data_poi_path.sql` and
+  `202609280536__reconcile_poi_capture_paths.sql`). The shared development database had its
+  cursor row updated to the new checksum on 2026-09-27, with the applied file left as it was.
+  On any other database, inspect the `research_ingest_inventory_logical_path_check` constraint
+  and the cursor row before changing either.
 
 ## Location assessment regression and preview
 
