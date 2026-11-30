@@ -86,6 +86,8 @@ test("real pg-pool checkout saturation records holders without replaying a query
     idleTimeoutMillis: 0,
   } as any);
   measureDatabase(db);
+  // pg-pool unrefs its checkout timeout. Real connections keep the loop alive, fixture clients do not.
+  const keepAlive = setInterval(() => {}, 60_000);
   const source = await db.connect();
   labelDatabaseConnection(db, source, "source_lock");
   const ctx = {
@@ -135,6 +137,7 @@ test("real pg-pool checkout saturation records holders without replaying a query
     assert.equal(db.waitingCount, 0);
     assert.equal(db.idleCount, 2);
   } finally {
+    clearInterval(keepAlive);
     // release is already tested above; destroy remaining fixture clients if an assertion failed.
     if (db.idleCount < 2) {
       try {

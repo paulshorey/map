@@ -6,6 +6,7 @@ on:
     paths:
       - "lib/db-map/**"
       - "apps/ingestion/**"
+      - "scripts/agent-env*.sh"
       - "package.json"
       - "pnpm-lock.yaml"
       - ".github/workflows/location-regression.yml"
@@ -14,6 +15,7 @@ on:
     paths:
       - "lib/db-map/**"
       - "apps/ingestion/**"
+      - "scripts/agent-env*.sh"
       - "package.json"
       - "pnpm-lock.yaml"
       - ".github/workflows/location-regression.yml"

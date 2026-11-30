@@ -112,13 +112,11 @@ Check with `pnpm --filter ./apps/map build` (Railway runs the same build).
 ## Tests
 
 Run `pnpm test` from the repository root before opening a PR. It runs every `*.test.ts`
-unit test in this package and `apps/ingestion` in about 30 seconds, with no database or
+unit test in this package and `apps/ingestion`, plus the agent environment shell test, in about 30 seconds, with no database or
 provider; new files matching that name under `lib/`, `scripts/` or `sql/` are picked up
 automatically. Run `pnpm --filter @lib/db-map check-types` as well.
 
-Use Node 24, as CI does. The file patterns need Node 21 or newer, and
-`database-telemetry.test.ts` fails on Node 22. Two tests are reported as skipped: each
-runs only when its own disposable-database variable is set.
+CI uses Node 24. The unit command clears the optional database URLs. Two database-backed cases in unit test files therefore report a skip. Their individual scripts can still opt in.
 
 | File name               | Needs                                                   | Run with                                                              |
 | ----------------------- | ------------------------------------------------------- | --------------------------------------------------------------------- |

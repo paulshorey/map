@@ -13,7 +13,7 @@
     "verify:db-contracts": "pnpm --filter @lib/db-map check-types",
     "verify:map": "pnpm --filter ./apps/map verify",
     "verify": "pnpm run verify:db-contracts && pnpm run verify:map",
-    "test": "pnpm -r test",
+    "test": "pnpm -r test && bash scripts/agent-env.test.sh",
     "dev": "turbo run dev",
     "lint": "turbo run lint",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",

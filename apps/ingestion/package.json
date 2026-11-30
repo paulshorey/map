@@ -6,7 +6,7 @@
   "scripts": {
     "start": "PORT=${PORT:-5001} tsx server.ts",
     "check-types": "tsc --noEmit",
-    "test": "tsx --test \"**/!(*.integration).test.ts\""
+    "test": "find . -name node_modules -prune -o -type f -name '*.test.ts' ! -name '*.integration.test.ts' -exec tsx --test {} +"
   },
   "dependencies": {
     "@lib/db-map": "workspace:*"
