@@ -8,6 +8,10 @@ import { ingestConfig } from "../config.js";
 import { LlmError, retryAfterMs } from "./llm.js";
 import { currentAttempt } from "../execution.js";
 import {
+  providerGuard,
+  type ProviderRequestTicket,
+} from "../provider-guard.js";
+import {
   deriveForwardPrecision,
   type PrecisionEvidence,
 } from "../../../lib/ingestion/geocode-precision.js";
@@ -19,6 +23,7 @@ import {
 } from "../provider-telemetry.js";
 import {
   markProviderRateLimitedDay,
+  ProviderQuotaExhausted,
   reserveProviderRequest,
 } from "./quota.js";
 let nextStart = 0;
@@ -96,6 +101,7 @@ export async function geocode(
   let headers: Headers | undefined,
     status: number | undefined,
     started = Date.now();
+  let ticket: ProviderRequestTicket | undefined;
   try {
     await new Promise((r) =>
       setTimeout(r, Math.max(0, nextStart - Date.now())),
@@ -108,6 +114,15 @@ export async function geocode(
     nextStart = Date.now() + 1000;
     started = Date.now();
     const release = await reserveProviderRequest(PROVIDER);
+    // Admission is the last step before the request. The reservation above waits on the
+    // database, and the guard may have stopped the process meanwhile; a daily-quota refusal
+    // must not count as a request either. A refused request gives its reserved slot back.
+    try {
+      ticket = providerGuard.admit(PROVIDER);
+    } catch (stop) {
+      await release().catch(() => undefined);
+      throw stop;
+    }
     let res: Response;
     try {
       const params = new URLSearchParams({
@@ -186,6 +201,8 @@ export async function geocode(
         };
       }
     }
+    // A definitive "no match" is an answer too.
+    ticket.answered();
     await endProviderCall(call, {
       queueMs: started - queued,
       latencyMs: Date.now() - started,
@@ -194,6 +211,14 @@ export async function geocode(
     });
     return hit;
   } catch (error) {
+    // A 400 is a definitive answer about this query. A daily-quota stop and an aborted
+    // execution say nothing about the provider. Anything else was sent and unusable.
+    if (status === 400) ticket?.answered();
+    else if (
+      !(error instanceof ProviderQuotaExhausted) &&
+      !currentAttempt()?.execution.abortController.signal.aborted
+    )
+      ticket?.failed();
     await endProviderCall(call, {
       queueMs: started - queued,
       latencyMs: Date.now() - started,

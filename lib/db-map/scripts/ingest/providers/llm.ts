@@ -9,6 +9,7 @@
 import { ingestConfig } from "../config.js";
 import { llmLimiter } from "../concurrency.js";
 import { currentAttempt } from "../execution.js";
+import { providerGuard } from "../provider-guard.js";
 import { beginProviderCall, endProviderCall } from "../provider-telemetry.js";
 
 export class LlmError extends Error {
@@ -275,6 +276,8 @@ async function completeChatUncontrolled(
   let lastError: LlmError | undefined;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
+    // Outside the try: a guard stop is not a network error and is never retried.
+    const ticket = providerGuard.admit("fireworks");
     const controller = new AbortController();
     const timeout = setTimeout(
       () => controller.abort(),
@@ -389,6 +392,7 @@ async function completeChatUncontrolled(
           result,
         );
       }
+      ticket.answered();
       return result;
     } catch (error) {
       // A scheduler/database failure can abort this fetch with its own Error reason.
@@ -406,6 +410,8 @@ async function completeChatUncontrolled(
               true,
             );
       lastError = normalized;
+      // Sent and unusable (an abort returned above and is not counted).
+      ticket.failed();
       if (!normalized.retryable || attempt === retries) throw normalized;
       // A long provider cooldown needs managed recovery; never retry earlier than requested.
       if (

@@ -75,7 +75,10 @@ A provider cooldown with a current heartbeat is expected; leave it alone.
 
 When the queue stops as `needs_attention`, use the [status steps](#inspect-ingestion-status)
 to identify the earliest failed stage and any open issues. Resume the original scope once the
-cause is understood and cleared. A repeat needs a code or data fix. Check the file fingerprint,
+cause is understood and cleared. A repeat needs a code or data fix. Stop reason
+`provider_runaway_guard` means provider requests kept failing with no answer in between: find
+the cause first, because a resume starts the [guard](poi-ingestion.md#provider-runaway-guard)
+from zero. Check the file fingerprint,
 extractor and checkpoint compatibility before resuming.
 
 ## Bounded checks: smoke

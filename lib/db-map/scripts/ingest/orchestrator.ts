@@ -18,6 +18,11 @@ import { Execution, lockSource, type AttemptResult } from "./execution.js";
 import { runGeocode } from "./geocode.js";
 import { runEmbed } from "./embed.js";
 import { runMatch } from "./match.js";
+import {
+  isProviderRunaway,
+  providerGuard,
+  PROVIDER_RUNAWAY_CODE,
+} from "./provider-guard.js";
 import { ingestConfig } from "./config.js";
 import { verifyLineage } from "./verify.js";
 import { readFile } from "node:fs/promises";
@@ -1082,6 +1087,25 @@ export function resolveResumeOptions(
   return opts;
 }
 
+/**
+ * The stop reason a failed run is saved with. Deliberate stops keep their own name so status
+ * and the queue can tell them apart; everything else is a stage error.
+ *
+ * A tripped runaway guard decides the reason whatever error surfaced: a database write that
+ * failed while the stop was being recorded replaces the guard's error, and the run must still
+ * not be resumed as a lost connection.
+ */
+export function failureStopReason(
+  error: unknown,
+  guardTripped = providerGuard.stopError !== null,
+): string {
+  if (guardTripped || isProviderRunaway(error)) return PROVIDER_RUNAWAY_CODE;
+  const code = (error as { code?: string })?.code;
+  return code === "provider_recovery_exhausted" || code === "systemic_unlocated"
+    ? code
+    : "stage_error";
+}
+
 export async function runOrchestration(
   db: Pool,
   supplied: OrchestratorOptions,
@@ -1732,12 +1756,7 @@ export async function runOrchestration(
     // that surfaced is only a call the abort caused to be refused.
     if (abort.aborted && pausesRun(error)) error = abort.reason ?? error;
     finalStatus = "failed";
-    const code = (error as { code?: string })?.code;
-    // Deliberate stops keep their own name so status and the queue can tell them apart.
-    reason =
-      code === "provider_recovery_exhausted" || code === "systemic_unlocated"
-        ? code
-        : "stage_error";
+    reason = failureStopReason(error);
     await ex.finish("failed", reason, error);
     throw error;
   } finally {

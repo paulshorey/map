@@ -4,6 +4,10 @@
  */
 import { ingestConfig } from "../config.js";
 import { currentAttempt } from "../execution.js";
+import {
+  providerGuard,
+  type ProviderRequestTicket,
+} from "../provider-guard.js";
 import { LlmError, retryAfterMs } from "./llm.js";
 import { beginProviderCall, endProviderCall } from "../provider-telemetry.js";
 
@@ -40,7 +44,9 @@ export async function embedTexts(
   const started = Date.now();
   let res: Response;
   let responseHeaders: Headers | undefined, responseStatus: number | undefined;
+  let ticket: ProviderRequestTicket | undefined;
   try {
+    ticket = providerGuard.admit("jina");
     try {
       res = await fetch(BASE_URL, {
         method: "POST",
@@ -133,6 +139,7 @@ export async function embedTexts(
       }
     }
 
+    ticket.answered();
     await endProviderCall(call, {
       latencyMs: Date.now() - started,
       status: res.status,
@@ -141,6 +148,8 @@ export async function embedTexts(
     });
     return ordered;
   } catch (error) {
+    // Sent and unusable; an aborted execution says nothing about the provider.
+    if (!currentAttempt()?.execution.abortController.signal.aborted) ticket?.failed();
     await endProviderCall(call, {
       latencyMs: Date.now() - started,
       status: responseStatus,

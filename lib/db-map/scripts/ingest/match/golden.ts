@@ -33,6 +33,7 @@ import { extractStrongIds } from "./ids.js";
 import { adjudicateMatch } from "./llm.js";
 import { scoreCandidate } from "./score.js";
 import { nameSimilarity } from "./text.js";
+import { isProviderRunaway } from "../provider-guard.js";
 
 interface GoldenRef {
   source?: string;
@@ -362,6 +363,7 @@ async function resolveDecision(a: GoldenRow, b: GoldenRow, useLlm: boolean): Pro
       reason: `llm_${llm.samePlace ? "merge" : "new"}`,
     };
   } catch (err) {
+    if (isProviderRunaway(err)) throw err;
     // Conservative fallback mirrors match.ts: an LLM/API failure never auto-merges.
     return {
       decision: "new",

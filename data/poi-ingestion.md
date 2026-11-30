@@ -162,7 +162,7 @@ Inspect the printed source. Wrapper/nested formats need extractor configuration.
 | `--shadow`                                 | Evaluate normalization without activating its output; pause after normalization. Original shadow option persists on resume.                                                                                                                      |
 | `--no-llm`                                 | Deterministic normalization, matching and descriptions. Does not disable geocoder or embedding calls. Degraded output does not validate the LLM path.                                                                                            |
 | `--max-llm-requests N`, `--max-cost-usd N` | Normalization budgets per execution, checked between records. Cached/deterministic results remain usable at zero budget. Repair/fallback within a record may exceed the threshold. Not a hard monetary cap and not a budget for matching/fusion. |
-| `--unlimited`                              | Removes request, cost and geocoder caps, including inherited caps on a resume. Cannot be combined with finite provider limits. Does not change the pinned file/record cohort.                                                                    |
+| `--unlimited`                              | Removes request, cost and geocoder caps, including inherited caps on a resume. Cannot be combined with finite provider limits. Does not change the pinned file/record cohort. The [provider runaway guard](#provider-runaway-guard) still applies. |
 | `--geocode-limit N`                        | Optional geocoder-call cap per managed execution; cache hits do not consume it. Managed runs have no default cap. Standalone `ingest:geocode` retains its 4500-call default. No shared daily-quota enforcement.                                  |
 | `--consolidate`                            | Explicit global canonical sweep, with audited pair adjudications and merge groups. Incompatible with limited/record runs. Usually a manually launched long job; agents may operate it when required by the task.                                 |
 
@@ -1151,6 +1151,39 @@ in the same transaction:
 stop the run with `systemic_unlocated`: that many is a sign of a broken source mapping or
 geocoder, not of unlucky records. To bring a dropped record back, fix its capture or the
 lookup and import the file again as a new run.
+
+## Provider runaway guard
+
+Full imports run without a spending allowance, so a retry storm or a failing loop could
+otherwise keep paying for requests that achieve nothing. The guard
+([`provider-guard.ts`](../lib/db-map/scripts/ingest/provider-guard.ts)) sits in the three
+provider adapters (Fireworks, Jina, LocationIQ), immediately before every HTTP request, in
+managed runs and standalone stage commands alike.
+
+It has one rule: after 500 requests in a row to one provider have ended without a usable
+answer, the process sends nothing more. Any usable answer resets the count to zero, so it only
+grows while nothing is working and a healthy import never reaches it. A geocoder "no match" or
+"invalid request" is an answer about that query; a daily-quota stop, an aborted request and a
+request that was never sent count for nothing. Bounded managed recovery sends at most about
+190 failed requests during an outage. `INGEST_PROVIDER_GUARD_FAILURE_STREAK` changes the
+limit; `0` disables the guard.
+
+A trip throws `ProviderRunawayError` before the request is sent, and the guard stays tripped
+for the rest of that process. It is not retried, not treated as a provider outage or an
+interruption, and not quarantined as a record failure. A managed run fails with stop reason
+`provider_runaway_guard`, the remaining records stay pending, and the import queue reports
+`needs_attention` without resuming by itself. Find out why requests were failing before
+resuming: a new process starts counting from zero.
+
+It does not catch a loop whose requests keep succeeding, and a completion that arrives but
+fails the caller's validation counts as a success here. Finite `--max-llm-requests` and
+`--max-cost-usd` are budgets for normalization only, checked between records, and
+`--geocode-limit` counts completed geocoder lookups only; matching, description-fusion and
+embedding requests have no limit.
+
+Standalone `ingest:geocode` and `ingest:embed` also reject unknown or valueless flags, as
+`ingest:normalize`, `ingest:match` and `ingest:run` already did: a mistyped `--limit` stops the
+command instead of running with the defaults.
 
 ## Daily geocoding quota
 

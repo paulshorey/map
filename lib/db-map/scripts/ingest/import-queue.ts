@@ -41,6 +41,7 @@ import { queueItem } from "../../lib/ingestion/queue.js";
 import { PIPELINE_VERSIONS, compatibleCheckpointVersions } from "./pipeline-versions.js";
 import { assertValidCategory } from "./taxonomy.js";
 import { isInterruptionStopReason } from "./interruption.js";
+import { PROVIDER_RUNAWAY_CODE } from "./provider-guard.js";
 import {
   IMPORT_QUEUE_ENV,
   IMPORT_QUEUE_LOCK,
@@ -316,15 +317,31 @@ export function isConnectivityError(
   return fromPg || namesDb;
 }
 
-/** The run failed on a lost connection (see isConnectivityError), judged from its last execution. */
+/**
+ * Whether a run's saved state is a failure on a lost connection, which the queue may resume
+ * by itself. A run the runaway guard stopped never is, whatever error surfaced with the stop:
+ * it always needs a person.
+ */
+export function connectivityFailure(
+  run: { status?: string; stop_reason?: string | null; error?: unknown } | undefined,
+  db: { host: string | null; port: string } = databaseEndpoint(),
+): boolean {
+  return (
+    run?.status === "failed" &&
+    run.stop_reason !== PROVIDER_RUNAWAY_CODE &&
+    isConnectivityError(run.error, db)
+  );
+}
+
+/** The run failed on a lost connection (see connectivityFailure), judged from its last execution. */
 async function failedOnConnectivity(runId: string): Promise<boolean> {
   const { rows } = await getDb().query(
-    `SELECT r.status, e.error FROM research_ingest_runs r
+    `SELECT r.status, r.stop_reason, e.error FROM research_ingest_runs r
      LEFT JOIN LATERAL (SELECT error FROM research_ingest_executions x WHERE x.run_id=r.id
        ORDER BY x.started_at DESC, x.id DESC LIMIT 1) e ON true WHERE r.id=$1`,
     [runId],
   );
-  return rows[0]?.status === "failed" && isConnectivityError(rows[0].error);
+  return connectivityFailure(rows[0]);
 }
 
 /**
