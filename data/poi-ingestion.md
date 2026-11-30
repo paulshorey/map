@@ -50,7 +50,7 @@ would require a separate stop-aware implementation and multi-process validation;
 matching guard is unsafe.
 
 The match guard has its own key, separate from the canonical writer lock that every canonical
-transaction of the ingestion pipeline takes (the seed and KML/JSON import scripts do not). Only a second matcher trips the guard. Another process that is inside a
+transaction of the ingestion pipeline takes. The sample seed and direct KML/JSON imports take the same lock. Only a second matcher trips the guard. Another process that is inside a
 canonical transaction (a review-flag refresh, a canonical rebuild, an activation of a linked
 record) does not: the matcher's transactions wait for that transaction to end, and the other
 process waits for the matcher's current transaction, not for its whole run. The exception is

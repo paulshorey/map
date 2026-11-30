@@ -1,3 +1,15 @@
+/**
+ * Sample data for a fresh local database: a few dozen hand-written places and festivals, so
+ * the map app has something to show before any ingestion has run.
+ *
+ *   pnpm db:seed:replace-manual-pois
+ *
+ * It REPLACES every directly inserted POI (origin = 'manual': earlier seeds and KML/JSON
+ * imports) with this sample set. POIs built by the ingestion pipeline are never deleted, and
+ * the run is refused, deleting nothing, while the pipeline has matched, built or redirected a
+ * manual POI, or if any sample POI cannot be inserted. It also refuses a database that is not
+ * on this machine unless --allow-remote is passed.
+ */
 import { getDb } from '../lib/db/postgres.js';
 import { insertPois, type NewPoi } from '../sql/pois.js';
 
@@ -622,16 +634,40 @@ const FESTIVALS: NewPoi[] = [
   },
 ];
 
+/** Only a database on this machine is a scratch database by default. */
+function isLocalDatabase(): boolean {
+  try {
+    const url = new URL(process.env.DB_MAP_URL ?? "");
+    // The driver takes the host from a `host` parameter, or from PGHOST when the URL has none.
+    return (
+      ["postgres:", "postgresql:"].includes(url.protocol) &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
+      !url.searchParams.has("host")
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function seed() {
+  const unknown = process.argv.slice(2).filter((arg) => arg !== "--allow-remote" && arg !== "--");
+  if (unknown.length > 0) {
+    // There is no preview mode: an ignored option would still replace the manual POIs.
+    console.error(`Unknown option: ${unknown.join(" ")}. The only option is --allow-remote.`);
+    process.exit(1);
+  }
+  if (!isLocalDatabase() && !process.argv.includes("--allow-remote")) {
+    console.error(
+      "Refusing to seed sample POIs: DB_MAP_URL is not a local database. Sample places do not " +
+        "belong in a shared database. Pass --allow-remote to override.",
+    );
+    process.exit(1);
+  }
   const db = getDb();
   const all: NewPoi[] = [...POIS, ...FESTIVALS];
-  const result = await insertPois(db, all, { replace: true });
+  const result = await insertPois(db, all, { replaceManual: true });
 
-  if (result.failed.length > 0) {
-    console.warn(`${result.failed.length} POIs failed to insert:`);
-    for (const f of result.failed) console.warn(`  [${f.index}] ${f.name}: ${f.error}`);
-  }
-  console.log(`Seeded ${result.inserted} canonical POIs (${POIS.length} places + ${FESTIVALS.length} festivals).`);
+  console.log(`Seeded ${result.inserted} sample POIs (${POIS.length} places + ${FESTIVALS.length} festivals), replacing ${result.deletedManual} manual POIs.`);
   await db.end();
 }
 

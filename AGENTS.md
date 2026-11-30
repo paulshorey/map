@@ -15,6 +15,8 @@ plans/status in `working/`. Keep those notes and applicable nested `AGENTS.md` c
 Read [README.md](README.md), [the ingestion runbook](data/poi-ingestion.md),
 [database rules](lib/db-map/AGENTS.md), and [capture conventions](data/AGENTS.md)
 for the area being changed; link to owning guides instead of duplicating recipes.
+Run `pnpm test` (all unit tests, no database or provider, about 30 seconds) before
+opening a PR; [tests](lib/db-map/AGENTS.md#tests) explains the database-backed ones.
 
 `apps/ingestion` is a private local/approved-device Tailscale dashboard. Its iframe
 previews are intentional; preserve lightweight request/framing checks. Public
@@ -37,8 +39,8 @@ never force-pull over authored IaC or clear its rendered dashboard settings.
 
 Normal IaC changes use PR plans applied on merge; do not compete with a pending
 plan. Direct apply is for bootstrap or requested recovery: review a fresh plan,
-apply, confirm no drift, and verify deployment/health. Dev is `apps/map` from `main`;
-production is `map` from `prod`, selected through `ctx.isEnvironment("production")`.
+apply, confirm no drift, and verify deployment/health. Map uses the existing `map` service in each environment.
+Dev tracks `main` and production tracks `prod`, selected by environment ID.
 PR previews inherit dev; an existing preview does not acquire later IaC changes automatically.
 
 ## Processing source data

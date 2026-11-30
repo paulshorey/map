@@ -127,6 +127,9 @@ DB_MAP_URL=postgresql://127.0.0.1:55440/map_location_assessment_test pnpm --filt
 MAP_LOCATION_ASSESSMENT_TEST_URL=postgresql://127.0.0.1:55440/map_location_assessment_test pnpm --filter @lib/db-map ingest:test-location-assessment:integration
 ```
 
+`pnpm --filter @lib/db-map test:integration` runs every `*.integration.test.ts` file the
+same way, one file at a time. Set `MAP_LOCATION_ASSESSMENT_TEST_URL` to that database. The command requires it and uses it for `DB_MAP_URL` in the test processes.
+
 Preview the current policy for 1–100 explicit research POI IDs. The command uses a
 read-only repeatable snapshot, returns JSON with missing IDs/status/reasons, and does
 not activate assessments, alter publication or make provider calls. It also works

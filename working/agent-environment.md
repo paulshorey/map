@@ -80,7 +80,9 @@ hosts whose HTTP/HTTPS egress proxy cannot carry PostgreSQL TCP traffic. The
 remote value is not printed or used, and the generated agent environment points
 at the isolated local database.
 
-`--seed` is refused against a remote URL. Combine it with `--local-db` only.
+`--seed` runs `pnpm db:seed:replace-manual-pois`: it replaces directly inserted
+(`origin = 'manual'`) POIs with the sample set and never deletes pipeline-built
+ones. It is refused against a remote URL. Combine it with `--local-db` only.
 
 `setup` applies only unrecorded migration filenames. The shared database already
 has the current files applied; the rewritten baseline checksum does not match
