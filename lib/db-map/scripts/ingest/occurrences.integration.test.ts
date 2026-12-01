@@ -168,8 +168,45 @@ test(
         "the earlier attempt's record no longer counts as part of the file",
       );
 
-      // A later run reuses the completed extraction and has no records of its own.
-      await runOrchestration(db, options);
+      // A reviewed replay of one retired record must not replace the extraction
+      // receipt or drop a different retired member from the next whole-file cohort.
+      const versionReceipt = async () => (await db.query(
+        `SELECT v.id,v.status,v.record_count,v.completed_at,f.active_version_id
+         FROM research_source_file_versions v JOIN research_source_files f ON f.id=v.source_file_id
+         JOIN research_sources s ON s.id=f.source_id WHERE s.slug=$1`, [slug],
+      )).rows;
+      const before = await versionReceipt();
+      const pinned = second[0]!.source_record_id;
+      const untouched = second[1]!.source_record_id;
+      await db.query(
+        `UPDATE research_pois SET retired_at=now() WHERE source_id=(SELECT id FROM research_sources WHERE slug=$1)
+         AND source_record_id=ANY($2::text[])`, [slug, [pinned, untouched]],
+      );
+      await runOrchestration(db, { ...options, record: pinned, limit: 1, reprocess: "extract" });
+      process.exitCode = 0;
+      assert.deepEqual(await versionReceipt(), before);
+      assert.deepEqual(await active(), second.filter(row => row.source_record_id !== untouched));
+      const replayScope = (await db.query(
+        `SELECT i.source_record_id FROM research_ingest_run_items i JOIN research_ingest_runs r ON r.id=i.run_id
+         JOIN research_sources s ON s.id=r.source_id WHERE s.slug=$1 AND r.options->>'record'=$2`,
+        [slug, pinned],
+      )).rows;
+      assert.deepEqual(replayScope, [{ source_record_id: pinned }]);
+      await assert.rejects(
+        runOrchestration(db, { ...options, record: "absent", limit: 1, reprocess: "extract" }),
+        /not found in the completed capture/,
+      );
+      process.exitCode = 0;
+      assert.deepEqual(await versionReceipt(), before);
+
+      // A fresh run reuses the completed extraction. It must still account for the
+      // retired input and stop before normalization.
+      await assert.rejects(
+        runOrchestration(db, { ...options, stopAfter: "normalize" }),
+        (error: Error) =>
+          error.message ===
+          `Pinned input/output changed for ${untouched}; start a new run`,
+      );
       process.exitCode = 0;
       const { rows: reused } = await db.query<{
         leftovers: number;

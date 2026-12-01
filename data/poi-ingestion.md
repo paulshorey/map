@@ -267,6 +267,33 @@ pnpm --silent --filter @lib/db-map ingest:quality review --file <logical-path> \
   --decision accepted --records <source-id,source-id> --reason '<sample evidence>' --json
 ```
 
+### Recover one reviewed exclusion
+
+When a repaired normalizer is ready to retry an excluded record, check the issue,
+current capture hash, extractor version, natural ID and exclusion reason first. Use
+a fresh supervised cohort with `--record` set to the reviewed ID. A normal run can
+reuse the completed extraction and still find the old row retired. Explicit
+extraction replays the captured row and reactivates it. A limit alone selects by
+file order and can reactivate other retired rows. Use `--reprocess all` when the
+failed normalization also needs a fresh attempt. For the reviewed BGCI GardenSearch
+case, run:
+
+```sh
+pnpm --silent --filter @lib/db-map ingest:supervise smoke --timeout-seconds 60 -- \
+  data/poi/botanical_gardens_data/bgci_gardens_full.json --category botanical_garden \
+  --record 3903 --reprocess all --max-llm-requests 2 --max-cost-usd 0.10 --geocode-limit 4
+```
+
+A bounded replay of a completed file writes its own extraction attempts and run
+items. The file keeps its whole-file status, row count and completion time. Read
+those values back, confirm the original exclusion and the disposition of other
+retired records, then check the new record's verification, provider calls and
+published fields. Extraction clears retirement before normalization and verification.
+If the run stops downstream, check the record's current state and diagnose the
+pinned execution before resuming. A fresh whole-file run includes the other retired
+members and cannot reuse another run's operator exclusions. Account for every
+remaining retired member before starting fresh whole-file verification.
+
 ## Bounded stage diagnostics
 
 ```bash
