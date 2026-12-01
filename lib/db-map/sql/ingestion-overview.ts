@@ -30,6 +30,81 @@ export interface OverviewOptions {
   offset?: number;
   includeInventory?: boolean;
 }
+type OverviewFile = Awaited<ReturnType<typeof getInventory>>["files"][number];
+type SummaryFile = Pick<
+  OverviewFile,
+  "missing_at" | "disposition" | "coverage" | "execution" | "degraded"
+>;
+
+export function summarizeInventory(files: SummaryFile[]) {
+  const present = files.filter((file) => !file.missing_at);
+  const classified = present.filter((file) => file.disposition === "import");
+  return {
+    discovered: files.length,
+    present: present.length,
+    missing: files.length - present.length,
+    intended: classified.length,
+    complete: classified.filter((f) => f.coverage === "complete").length,
+    active: classified.filter((f) => f.execution === "running").length,
+    ready_to_verify: classified.filter((f) => f.coverage === "ready_to_verify")
+      .length,
+    coverage_counts: Object.fromEntries(
+      ["unstarted", "partial", "ready_to_verify", "complete", "unknown"].map(
+        (coverage) => [
+          coverage,
+          classified.filter((file) => file.coverage === coverage).length,
+        ],
+      ),
+    ),
+    partial: classified.filter(
+      (f) => f.coverage === "partial" && f.execution !== "running",
+    ).length,
+    unstarted: classified.filter((f) => f.coverage === "unstarted").length,
+    review: present.filter((f) => f.disposition === "needs_review").length,
+    excluded: present.filter(
+      (f) => !["import", "needs_review"].includes(f.disposition),
+    ).length,
+    degraded_records: classified.reduce((n, f) => n + f.degraded, 0),
+  };
+}
+
+export function summarizeCategoryCoverage(
+  catalog: Pick<
+    Awaited<ReturnType<typeof expectedCaptures>>[number],
+    "file" | "category" | "required"
+  >[],
+  files: Pick<OverviewFile, "id" | "logical_path" | "missing_at" | "coverage">[],
+  quality: ReadonlyMap<string, { decision: string }>,
+  fileFilter?: string,
+) {
+  const required = catalog.filter(
+    (capture) => capture.required && (!fileFilter || capture.file === fileFilter),
+  );
+  const present = new Map(
+    files.filter((file) => !file.missing_at).map((file) => [file.logical_path, file]),
+  );
+  const categories = new Set(required.map((capture) => capture.category));
+  return [...categories].map((category) => {
+    const known = required
+      .filter((capture) => capture.category === category)
+      .map((capture) => present.get(capture.file));
+    return {
+      category,
+      filtered: Boolean(fileFilter),
+      expected_files: known.length,
+      missing: known.filter((file) => !file).length,
+      structural_complete: known.filter((file) => file?.coverage === "complete")
+        .length,
+      quality_reviewed: known.filter(
+        (file) => file && quality.get(file.id)?.decision === "accepted",
+      ).length,
+      complete: known.every(
+        (file) => file?.coverage === "complete" && quality.get(file.id)?.decision === "accepted",
+      ),
+    };
+  });
+}
+
 export function performanceOpportunities(
   metrics: any[],
   concurrency: number,
@@ -327,36 +402,7 @@ export async function getOverview(
       (f) => f.logical_path === current?.logical_path,
     );
     const remaining = file ? Math.max(0, file.records - file.normalized) : 0;
-    const classified = inventory.files.filter(
-      (f) => f.disposition === "import",
-    );
-    const summary = {
-      discovered: inventory.files.length,
-      intended: classified.length,
-      complete: classified.filter((f) => f.coverage === "complete").length,
-      active: classified.filter((f) => f.execution === "running").length,
-      ready_to_verify: classified.filter(
-        (f) => f.coverage === "ready_to_verify",
-      ).length,
-      coverage_counts: Object.fromEntries(
-        ["unstarted", "partial", "ready_to_verify", "complete", "unknown"].map(
-          (coverage) => [
-            coverage,
-            classified.filter((file) => file.coverage === coverage).length,
-          ],
-        ),
-      ),
-      partial: classified.filter(
-        (f) => f.coverage === "partial" && f.execution !== "running",
-      ).length,
-      unstarted: classified.filter((f) => f.coverage === "unstarted").length,
-      review: inventory.files.filter((f) => f.disposition === "needs_review")
-        .length,
-      excluded: inventory.files.filter(
-        (f) => !["import", "needs_review"].includes(f.disposition),
-      ).length,
-      degraded_records: classified.reduce((n, f) => n + f.degraded, 0),
-    };
+    const summary = summarizeInventory(inventory.files);
     const page = inventory.files.slice(
       options.offset ?? 0,
       (options.offset ?? 0) + (options.limit ?? 20),
@@ -389,45 +435,23 @@ export async function getOverview(
       )
     ).rows;
     const quality = new Map(reviews.map((r) => [r.inventory_id, r]));
-    const category_coverage = [
-      ...new Set(catalog.filter((c) => c.required).map((c) => c.category)),
-    ]
-      .map((category) => {
-        const required = catalog.filter(
-          (c) =>
-            c.required &&
-            c.category === category &&
-            (!options.file || c.file === options.file),
-        );
-        const known = required.map((c) =>
-          inventory.files.find((f) => f.logical_path === c.file),
-        );
-        return {
-          category,
-          filtered: Boolean(options.file),
-          expected_files: required.length,
-          missing: known.filter((f) => !f || f.missing_at).length,
-          structural_complete: known.filter((f) => f?.coverage === "complete")
-            .length,
-          quality_reviewed: known.filter(
-            (f) => f && quality.get(f.id)?.decision === "accepted",
-          ).length,
-          complete:
-            required.length > 0 &&
-            known.every(
-              (f) =>
-                f?.coverage === "complete" &&
-                quality.get(f.id)?.decision === "accepted",
-            ),
-        };
-      })
-      .filter((c) => c.expected_files > 0);
+    const category_coverage = summarizeCategoryCoverage(
+      catalog,
+      inventory.files,
+      quality,
+      options.file,
+    );
     const queue = buildImportQueue(inventory, control);
     const interventions: any[] = issues.map((x) => ({
       ...x,
       inspect_args: ["ingest:doctor", "--run", x.run_id, "--json"],
     }));
-    for (const file of classified.filter((f) => f.normalization_failed > 0)) {
+    for (const file of inventory.files.filter(
+      (f) =>
+        !f.missing_at &&
+        f.disposition === "import" &&
+        f.normalization_failed > 0,
+    )) {
       interventions.push({
         code: "normalization_outputs_invalid",
         scope: "file",

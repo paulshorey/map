@@ -68,21 +68,22 @@ function render() {
   $("maintenance").textContent = snapshot.control?.maintenance
     ? `Maintenance: new managed runs are blocked. ${snapshot.control.reason || ""} Use ingest:control list --json to inspect workers and gate ownership.`
     : "";
-  const files = snapshot.files;
-  $("nav-count").textContent = number(files.length);
-  $("attention-count").textContent = number(
-    files.filter((f) => f.attention).length,
+  const present = snapshot.files.filter((f) => !f.missing_at);
+  const attention = snapshot.files.filter(
+    (f) => f.attention && (!f.missing_at || snapshot.requiredMissing.has(f.logical_path)),
   );
-  $("stat-total").textContent = number(files.length);
-  $("stat-complete").textContent = number(
-    files.filter((f) => f.coverage === "complete").length,
-  );
-  $("stat-partial").textContent = number(files.filter(isUnfinished).length);
-  $("stat-unstarted").textContent = number(
-    files.filter(
-      (f) => f.disposition === "import" && f.coverage === "unstarted",
-    ).length,
-  );
+  const { summary } = snapshot;
+  const files = view === "missing"
+    ? snapshot.files.filter((f) => f.missing_at)
+    : view === "attention"
+      ? attention
+      : present;
+  $("nav-count").textContent = number(summary.present);
+  $("attention-count").textContent = number(attention.length);
+  $("stat-total").textContent = number(summary.present);
+  $("stat-complete").textContent = number(summary.complete);
+  $("stat-partial").textContent = number(summary.coverage_counts.partial + summary.ready_to_verify);
+  $("stat-unstarted").textContent = number(summary.unstarted);
   document
     .querySelectorAll(".tabs [data-view]")
     .forEach((b) => b.classList.toggle("selected", b.dataset.view === view));
@@ -103,10 +104,11 @@ function render() {
         `<button class="category-button ${$("category").value === cat ? "active" : ""}" data-category="${esc(cat)}"><span>${esc(label(cat))}</span><small>${c.complete}/${c.total}</small></button>`,
     )
     .join("");
-  const categoryValue = $("category").value;
+  const categories = new Set(snapshot.files.map((f) => f.category_slug || "unassigned"));
+  const categoryValue = categories.has($("category").value) ? $("category").value : "";
   $("category").innerHTML =
     '<option value="">All categories</option>' +
-    [...counts.keys()]
+    [...categories]
       .sort()
       .map((cat) => `<option value="${esc(cat)}">${esc(label(cat))}</option>`)
       .join("");
@@ -126,17 +128,18 @@ function render() {
     if ($("disposition").value && f.disposition !== $("disposition").value)
       return false;
     return (
-      view === "all" ||
-      (view === "attention" && f.attention) ||
-      (view === "unfinished" && isUnfinished(f)) ||
+      ["all", "missing", "attention"].includes(view) ||
+      (view === "unfinished" && f.disposition === "import" && isUnfinished(f)) ||
       (view === "review" && f.disposition === "needs_review") ||
       (f.coverage === view &&
-        (view !== "unstarted" || f.disposition === "import"))
+        (!["unstarted", "complete"].includes(view) || f.disposition === "import"))
     );
   });
   $("filtered-count").textContent = number(filtered.length);
-  $("table-caption").textContent =
-    `${number(files.filter((f) => f.disposition === "import").length)} intended imports · ${number(files.filter((f) => f.disposition === "needs_review").length)} need classification · ${number(files.filter((f) => !["import", "needs_review"].includes(f.disposition)).length)} supporting or excluded · Counts reflect current file versions`;
+  $("missing-count").textContent = number(summary.missing);
+  $("table-caption").textContent = view === "missing"
+    ? "Historical entries absent at the last inventory scan"
+    : `${number(summary.intended)} intended imports · ${number(summary.review)} need classification · ${number(summary.excluded)} supporting or excluded · Counts reflect current file versions`;
   $("files").innerHTML = filtered.length
     ? filtered
         .map((f) => {
@@ -165,13 +168,13 @@ function render() {
         })
         .join("")
     : '<tr><td colspan="5" class="empty">' +
-      (files.length
+      (snapshot.files.length
         ? "No files match these filters."
         : "Discover your raw dumps with “Scan source files.”") +
       "</td></tr>";
-  $("scanned").textContent = files.length
+  $("scanned").textContent = snapshot.files.length
     ? "Inventory scanned " +
-      date(files.reduce((a, f) => (f.scanned_at > a ? f.scanned_at : a), ""))
+      date(snapshot.files.reduce((a, f) => (f.scanned_at > a ? f.scanned_at : a), ""))
     : "No scan yet";
   $("updated").textContent = "Evidence checked " + date(snapshot.inspectedAt);
   $("connection").textContent = snapshot.refreshing
@@ -250,7 +253,20 @@ async function refresh() {
   loading = true;
   try {
     const operations = await api("/api/overview?inventory=1");
-    snapshot = operations.inventory;
+    const requiredMissing = new Set(
+      operations.interventions
+        .filter((x) => [
+          "expected_capture_missing",
+          "expected_capture_scan_stale",
+          "expected_capture_presence_unknown",
+        ].includes(x.code))
+        .map((x) => x.file),
+    );
+    snapshot = operations.inventory && {
+      ...operations.inventory,
+      summary: operations.summary,
+      requiredMissing,
+    };
     $("error").hidden = true;
     render();
     if (currentId) updateSummary();

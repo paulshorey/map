@@ -60,7 +60,7 @@
       </section>
       <section class="stats" aria-label="Inventory summary">
         <button class="stat" data-view="all">
-          <span>Discovered files</span><strong id="stat-total">—</strong
+          <span>Present files</span><strong id="stat-total">—</strong
           ><small>Across your capture folders</small></button
         ><button class="stat" data-view="complete">
           <span>Complete</span><strong id="stat-complete">—</strong
@@ -90,12 +90,13 @@
         </div>
         <div class="filters">
           <div class="tabs" role="group" aria-label="Work queue">
-            <button class="selected" data-view="all">All files</button
+            <button class="selected" data-view="all">Present files</button
             ><button data-view="attention">Needs attention</button
             ><button data-view="unfinished">Unfinished</button
             ><button data-view="unstarted">Unstarted</button
             ><button data-view="review">Needs review</button
-            ><button data-view="complete">Complete</button>
+            ><button data-view="complete">Complete</button
+            ><button data-view="missing">Missing (<span id="missing-count">0</span>)</button>
           </div>
           <select id="category" aria-label="Filter category">
             <option value="">All categories</option></select

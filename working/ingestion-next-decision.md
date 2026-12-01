@@ -1,141 +1,54 @@
-# Ingestion next decision
+# POI ingestion and map roadmap
 
-## Follow-up from the 2026-11-18 audit
+The goal is to help someone find a place worth visiting by category, location and, for events, date. The next release should bring reviewed botanical gardens to the public map while preserving its campground coverage. This roadmap supersedes the October and November work orders. Use the [operations runbook](../data/ingestion-agents.md) for current queue state, commands and recovery.
 
-The [November 5 reset](data-reset-20261105.md) was followed by re-imports starting November 16.
-The [November 16 backlog plan](../data/import-plans/backlog-20261116.json) records that day's
-selection. Use [agent status triage](../data/ingestion-agents.md#inspect-ingestion-status)
-for current queue, coverage and classifications.
+## Development baseline on December 1, 2026
 
-- **Critical Stages** stopped at extraction. See the [repair plan](critical-stages-repair.md). Rows 149 and 182 are undated listings for the
-  same Zagreb festival from different guide editions. Compare both listings, retain both
-  source citations, and review the 43 rejected rows. All 43 have names and a festival month,
-  37 have a website URL, and none has locality or coordinates.
-- **BGCI** reached run-level verification after six truncated normalizations were explicitly
-  excluded. Each request hit its completion cap in both the initial call and the repair
-  (2,056 and 3,856 tokens including the reasoning allowance). Try a smaller input or repair
-  prompt on a bounded sample. Later shared-canonical builds separately invalidated some
-  record verifications.
-- **Campgrounds** need an inventory refresh to index the merged RIDB address capture.
-  The Dyrt has no post-reset run in the audited inventory. [Offline reverse lookup](https://github.com/paulshorey/map/pull/89)
-  has merged. Estimate remaining forward lookups before queueing it.
+The checkout contains all 248 cataloged captures. At the last scan 154 present files were classified for import, 15 needed an eligibility or category decision, and 79 were supporting, alternate or ignored. Four historical campground test paths were absent. The following counts include the Biennale.com verification below. They measure whole-file structural coverage. Sample-based quality decisions are tracked separately.
 
-## Earlier decisions (superseded)
+| Import category | Unstarted | Partial | Ready to verify | Complete |
+| --- | ---: | ---: | ---: | ---: |
+| Music festival | 31 | 1 | 10 | 0 |
+| Art fair | 2 | 0 | 13 | 10 |
+| Art parade | 1 | 0 | 18 | 19 |
+| Carnival | 3 | 0 | 25 | 11 |
+| Botanical garden | 2 | 0 | 2 | 1 |
+| Arboretum | 1 | 0 | 0 | 0 |
+| Campground | 2 | 0 | 0 | 0 |
+| Hostel | 0 | 0 | 0 | 2 |
+| **Total** | **42** | **1** | **68** | **43** |
 
-The holds and run directives below describe the October decisions. Use the current queue,
-coverage and classifications for operational decisions.
+Development published 14,002 POIs, including 4,246 botanical gardens and zero campgrounds. Production published 40,898, including one botanical garden and 38,371 campgrounds. Recompute these in each database by counting `canonical_pois` with `status = 'published'`, grouped by `canonical_categories.slug` via `canonical_pois.primary_category_id`. Use the [capture catalog](../data/poi-research/expected-captures.json) for expected files and `ingest:inventory --json` for current classifications and coverage.
 
-### Decision — 2026-10-29, after continuation
+## 1. Make the backlog actionable and prove the verification path
 
-PR #68 merged as `4c70d9f`. The human approved the foreground continuation of run
-`ccb63ce7…`; execution `63e9aeb6…` finished in about 40 s with
-`requested_scope_verified`. Capture fidelity, slot provenance, normalization
-reuse, matching, lineage, ledger and process exit pass. Location quality fails:
-all three inferred points are wrong or country-level, Adelaide's source point is
-a country centroid labelled `point`, and the rebuild replaced the existing Aichi
-Triennale canonical's correct Nagoya inferred marker with a point in Urayasu,
-Chiba. See the [preflight receipt](biennial-foundation-preflight.md#continuation-result--2026-10-29).
+- **Implemented.** The overview reports present and missing totals. The private dashboard opens on present captures and keeps historical paths in the Missing view. Required captures absent at the last scan raise interventions. Those with an inventory entry also appear in Needs attention.
+- **Verified on map-dev.** Ran the inventory's report-stage command for Biennale.com on December 1. Run `e5237c21-91b1-4d96-905d-66f382d712a3` finished with whole-file verification. A fresh inventory read showed 43/43 verified, 43 linked and zero exclusions. The run's provider ledger had zero calls. A Venice viewport search in the art-fair category returned the captured point for April–November 2024 and excluded this edition in December 2026. The colocated detail endpoint returned Venice. The detail API also preserved the captured dates, category and supplied point for São Paulo and Documenta. Documenta exposes a separate region-level point about 19 km from its supplied point. Inspect how alternate locations appear to a visitor before recording editorial acceptance.
+- **Next.** Select the next verification file from current inventory. Prioritize files that share canonicals after their inputs settle. Read back file version, verified/total, exclusions and global verification after each run. Rebuilding a shared POI can invalidate an earlier receipt. Route BGCI to the targeted repair below. Make any grouped verification an explicit, finite file selection.
+- Reconcile the catalog and audited inventory for the held Irish events, garden and campground sources. Preserve explicit operator decisions. Confirm both the expected disposition and category before flagging a mismatch.
 
-Hold the 304-record import until location handling is fixed (inferred-slot
-selection, placeholder queries, city-contradiction checks, country precision)
-and these three records are reprocessed. Both heartbeats stay paused.
+## 2. Validate the two repairs before expanding their scope
 
-### Decision — 2026-10-29, after preflight
+| Source | First action | Evidence required to advance |
+| --- | --- | --- |
+| MusicBrainz shard 1 | Run `b20b8008-b5e5-40a8-ba6c-c7c5026a5b69` verified the Hamilton sample on map-dev, reused normalization, embedding and match evidence, and recorded zero provider calls. The map retained POI `ea9bb6ef-d9fa-47c6-9242-14b094bb45ad` and now shows the venue as the primary point, with the city-level point still visible. | Start a fresh whole-file v2 run. Extractor v1 verified 2,000 records, and the v2 shard is still partial. Confirm whole-file coverage and sample venue and city fallback results before processing shards 2–16 sequentially. [Venue repair](https://github.com/paulshorey/map/pull/106) |
+| BGCI GardenSearch | Prague sample run `48d10abf-1707-4db6-9365-da204fa9367b` stopped before normalization with `Pinned input/output changed for 3903; start a new run`. Record 3903 is one of six previously excluded observations. Their pinned inputs still match, but prior operator exclusions retired all six. The run recorded zero provider calls and the ordinary issue retry rejects excluded rows. Full extraction still covers 3,649 records, of which 3,613 link to published POIs. | Test single-record reactivation or re-extraction that preserves the exclusion history and whole-file extraction evidence. Then exercise the compact normalization repair and check the cited fields, token usage, map location and canonical lineage. Make an explicit decision for each remaining exclusion, verify the whole file and sample the gardens for release. [BGCI repair](https://github.com/paulshorey/map/pull/105) |
 
-The human closed PR #61 without merging and explicitly selected the proposed
-three-record Biennial Foundation preflight. Its one documented 45-second smoke
-extracted the intended cohort, committed Adelaide's normalization, and stopped
-gracefully at the deadline before geocoding or downstream validation. See the
-[preflight receipt](biennial-foundation-preflight.md) for exact identities, provider
-accounting, intermediate data findings, and verified process exit.
+## 3. Filter raw captures before provider work
 
-Hold the full 304-record import. The next recommended decision is a supervised
-continuation of the frozen three-record run with suitable completion ownership;
-no continuation or new full cohort has launched. Both ingestion heartbeats stay
-paused. This section supersedes the unstarted-preflight statement below.
+Build a provider-free intake report on the existing extractor. For each file, show its hash, extractor version, entity type, raw rows, stable identities, identity collisions, exclusions by reason and coverage of venue, locality, coordinates and dates. Keep the original row and citation for every disposition. Check the counts against hand-reviewed fixtures for a flat source, a wrapped source and a mixed source.
 
-### Decision — 2026-10-26 CT
+Use address-enriched RIDB as the first new development category. Of 5,979 facilities, 4,590 carry the Campground type. Keep individual campsite rows as child evidence. Check a sentinel coordinate and an address-poor facility from extraction through map detail. Queue the reviewed facility file, inspect coverage and overlap, then estimate geocoding demand for The Dyrt’s 43,272 rows. [RIDB assessment](ridb-addresses-20261106.md)
 
-PR #66's precision metadata implementation and the authorized 43-record Biennale.com
-refresh are complete. The fresh [terminal receipt](biennale-refresh-receipt.md)
-reconciles raw captures, both-point API output, artifact ownership, lineage, cache
-reuse, provider costs, and worker/lock exit. All 43 POIs publish 86 markers;
-39 advisory `needs_review` assessments do not block publication. Both heartbeats
-remain paused, and no further import is launched.
+Next candidates are ArbNet (2,733 rows), IABG (2,115) and the international Wikipedia gardens capture (3,293). Group Wikidata rows by entity and recover OSM way/relation centers before their garden imports. Keep Irish mixed events and historical Critical Stages listings in review pending row-level category and location evidence. [Source readiness](source-ingestion-readiness.md) · [Critical Stages review](critical-stages-repair.md)
 
-The next proposed source is a three-record Biennial Foundation preflight covering
-supplied coordinates, `Various` city text, and country-only missing-location data.
-Its 304-record file is unstarted; this proposal does not authorize a full run.
-See the receipt for readiness, bounded command, and acceptance criteria. The
-historical Dyrt continuation requires a separate repair decision; already-imported
-Biennial Association output must not be mistaken for a new capture.
+## 4. Release a reviewed category to the client map
 
-## Authorized follow-up — 2026-10-26 CT
+1. Sample gardens across sources, countries and location precision, including suspected duplicates. Inspect category, name, sources, merged identity and coordinates against the capture. Record the sampled source IDs and a quality decision via the [review workflow](../data/poi-ingestion.md).
+2. Design a category-scoped promotion with stable public identities, source attribution, a preview of inserts/updates/removals, and a tested rollback. Compare representative API responses and published counts in both environments. Inspect affected shared POIs and preserve existing campground identities and coverage. Preview the actual production delta before a release.
+3. On the map, distinguish unknown event dates from confirmed dates and preserve permanent places in date-filtered searches. At the audit, 1,048 of 1,162 development carnivals had no start date. Test overlapping, out-of-window, unknown-date and permanent examples. Clarify whether a cluster counts places or markers. One world viewport returned 2,123 markers for 500 selected POIs. Keep source and inferred coordinates available in detail.
+4. Record before/after counts by category, sampled IDs, inclusion in viewport/category/date searches and drawer evidence. A successful deployment alone does not establish category coverage.
 
-The owner authorized implementing precision metadata and running a new 43-record
-Biennale.com whole-file refresh after review/validation, with both heartbeats
-remaining paused. See [implementation and launch plan](location-precision-metadata.md).
-The older full-import hold below is superseded only for that single file; the
-completed two-record cohort remains separate and must not be expanded.
+## 5. Expand collection where it improves discovery
 
-## Completed — 2026-10-26 UTC
-
-The preflight below is complete. PR #63, including #64's completed-rematch fix,
-merged as `1d5e7e8`; the additive assessment migration is applied. Venice and
-São Paulo each publish two markers while their assessments remain `needs_review`.
-See the [exact receipt and next scope](biennale-location-preflight.md).
-Both ingestion heartbeats remain paused and no full-file run was launched.
-The queue already has all 43 Biennale.com records normalized and linked; its
-old “not yet imported” note is stale. Do not resume the two-record smoke as
-the rest of the file or repeat it merely because the original plan follows.
-
-## Original preflight plan (completed)
-
-PR #62 merged into main as `88bf967`. It did not merge into PR #61. PR #61
-remains the open note at `e488974`, and its “leave publication unchanged until
-after the preflight” sequence is stale.
-
-The #62 merge was a product mistake. Its assessment history is worth keeping.
-Its requirement that a location be `accepted` before matching, publication,
-consolidation, or checkpoint reuse is not. Venice’s source and inferred points
-are about 710 m apart, so that policy would quarantine the one live record that
-already has both slots.
-
-### Contract at the time
-
-`source_coordinates` and `inferred_coordinates` stay the two provenance slots.
-Assessments stay immutable and advisory. `evidence.distance_m` is stored
-whenever both points exist. `matcher-v3` uses the stored research point.
-`canonical-build-v7` publishes both markers when the points differ, keeps both
-evidence records when they are equal, and does not block a usable source point
-for missing inferred, reverse, or country text. A record with no plottable
-point remains unpublished, with assessment status `unlocated` and its raw text
-intact.
-
-### Historical preflight command
-
-Apply the additive assessment migration, then run the two-record Biennale.com
-preflight from the primary checkout. Start with:
-
-```sh
-python3 scripts/coordinator-ingestion.py snapshot
-```
-
-Reconcile jobs, claims, workers, and locks before:
-
-```sh
-pnpm --silent --filter @lib/db-map ingest:supervise smoke --timeout-seconds 45 -- \
-  data/poi/art-fairs/biennials/biennale_com.json --category art_fair --limit 2 \
-  --max-llm-requests 2 --max-cost-usd 0.10 --geocode-limit 4
-```
-
-Acceptance is capture fidelity, evidence ownership, both-point rendering,
-lineage, cache reuse, a complete provider ledger, and a released worker and
-lock. Unchanged geocoding and normalization should reuse their caches. A
-canonical rebuild can still call description fusion, and embedding and matching
-have their own provider paths. The normalization request and cost flags are not
-a total spending cap. Human venue judgments are not a prerequisite. Do not
-resume the two-record cohort as the rest of the file.
-
-This cloud checkout’s coordinator snapshot still rejects the tokenized origin
-URL, so the launch belongs on the primary checkout.
+Prioritize dated organizer programmes and venue evidence for current events. Track category and country coverage, precise locations, confirmed future occurrences and source freshness to select the next captures. After the first reviewed category release, pilot parks and visitor sites in one region with the [National Park Service API](https://www.nps.gov/subjects/developer). Preserve the distinction between a park and its visitor sites. Measure how many distinct, locatable places the pilot adds before scaling it.

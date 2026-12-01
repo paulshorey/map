@@ -221,11 +221,10 @@ pnpm --silent --filter @lib/db-map ingest:issues list --run <run-uuid> --json
 ```
 
 The default returns 20 files, reconciled worker and queue evidence, eight recent terminal
-executions, coverage totals, and scan receipts. `summary.coverage_counts` includes every import
-file in scope, independently of any executing worker. Queue receipt coverage and current
-inventory coverage are shown separately. The overview reads journals without rewriting them.
-See [status triage](ingestion-agents.md#inspect-ingestion-status) for evidence and IDs. Metrics
-cover the latest 1,000 attributed calls and completed attempts. Check the pinned execution and
+executions, coverage totals, and scan receipts. The [status triage](ingestion-agents.md#inspect-ingestion-status)
+explains how the coverage totals handle missing files and how to pin evidence to an ID. Queue receipt
+coverage and current inventory coverage are shown separately. The overview reads journals without rewriting them.
+Metrics cover the latest 1,000 attributed calls and completed attempts. Check the pinned execution and
 job receipt for earlier failures and recovery.
 Provider calls include admission wait, response latency, requests, batch size, known/unknown cost,
 model, prompt/cache/completion/reasoning tokens when supplied, HTTP status and quota headers.

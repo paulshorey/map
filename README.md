@@ -176,6 +176,8 @@ recovery steps. Agents should follow the repository's
 
 ## POI Ingestion
 
+The [POI roadmap](working/ingestion-next-decision.md) tracks the current source backlog, verified milestones, and next category release.
+
 To see what ingestion is doing, start with the [discovery procedure](AGENTS.md#discover-and-coordinate-ingestion-jobs). Whole files are imported with `ingest:import-queue`; [agent ingestion operations](data/ingestion-agents.md) covers its commands and recovery.
 
 You usually launch full imports manually. AI agents share ownership of every stage and may

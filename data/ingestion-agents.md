@@ -43,9 +43,12 @@ require the primary checkout.
    use `ingest:supervise status --job <uuid>` or read its `result.json` if the final
    job save was interrupted. Keep raw logs private.
 4. Compare a queue entry's recorded coverage to current inventory coverage.
-   `summary.coverage_counts` counts each import file once, independently of execution
+   `summary.coverage_counts` counts each import file present at the last scan once, independently of execution
    and sampled quality. For visible files ready to verify, `verification_evidence`
    reports current builds and artifacts newer than the matching whole-file verification.
+   `summary.discovered` and the CLI file page totals include historical entries. `summary.present`
+   and `summary.missing` split that total. Missing paths remain inspectable in inventory and the
+   dashboard’s Missing tab. Required missing paths with an inventory entry also appear in Needs attention.
    Capture warnings distinguish a file on disk awaiting a scan from a missing file.
 
 For diagnosis by failure class, see the [troubleshooting table](poi-ingestion.md#troubleshooting-and-optimization).
