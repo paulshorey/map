@@ -61,8 +61,10 @@
     },
     "summary": {
       "type": ["object", "null"],
-      "required": ["ready_to_verify", "coverage_counts"],
+      "required": ["present", "missing", "ready_to_verify", "coverage_counts"],
       "properties": {
+        "present": { "type": "integer", "minimum": 0 },
+        "missing": { "type": "integer", "minimum": 0 },
         "ready_to_verify": {
           "type": "integer",
           "minimum": 0

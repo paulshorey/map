@@ -17,6 +17,8 @@ export interface OperationsOverview {
   };
   summary: null | {
     discovered: number;
+    present: number;
+    missing: number;
     intended: number;
     complete: number;
     active: number;

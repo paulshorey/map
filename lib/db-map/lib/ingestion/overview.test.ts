@@ -10,7 +10,48 @@ import {
   assessWorkers,
 } from "../../sql/ingestion-overview-evidence.js";
 import type { QueueState } from "../../scripts/ingest/import-queue.js";
-import { performanceOpportunities } from "../../sql/ingestion-overview.js";
+import {
+  performanceOpportunities,
+  summarizeInventory,
+} from "../../sql/ingestion-overview.js";
+test("missing captures keep history without inflating the current workload", () => {
+  const file = {
+    missing_at: null,
+    disposition: "import",
+    coverage: "unstarted",
+    execution: "none",
+    degraded: 0,
+  } as const;
+  const summary = summarizeInventory([
+    file,
+    { ...file, coverage: "ready_to_verify" },
+    { ...file, disposition: "needs_review" },
+    { ...file, disposition: "supporting" },
+    { ...file, missing_at: "2026-12-01", degraded: 9 },
+    { ...file, missing_at: "2026-12-01", disposition: "needs_review" },
+  ]);
+  assert.deepEqual(summary, {
+    discovered: 6,
+    present: 4,
+    missing: 2,
+    intended: 2,
+    active: 0,
+    complete: 0,
+    ready_to_verify: 1,
+    partial: 0,
+    unstarted: 1,
+    review: 1,
+    excluded: 1,
+    degraded_records: 0,
+    coverage_counts: {
+      unstarted: 1,
+      partial: 0,
+      ready_to_verify: 1,
+      complete: 0,
+      unknown: 0,
+    },
+  });
+});
 test("unknown database evidence cannot imply launch or empty healthy summary", () => {
   const view: OperationsOverview = {
     schema_version: 1,
