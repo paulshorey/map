@@ -105,19 +105,22 @@ and suppress launch recommendations. Quality reviews remain explicit audited sam
 ## Run history and operator roadmap
 
 The worker count at the top uses the same heartbeat, lock and identity checks as
-the operations CLI. The pending count belongs to the active queue. Inspect a worker
-to see its run, or use **Run history** to find a previous one across all files.
-Each row represents one run. A resume adds an execution to its existing run.
-Use **Recorded status** to find failures, pauses, successes and other outcomes.
+the operations CLI. The queue summary shows outstanding entries by recorded status
+for the active queue, or for the last recorded queue when none is active. Inspect a
+worker to see its run, or use **Run history** to find a previous one across all files.
+Each row shows one run and the latest execution's timing if recorded. A resume adds
+an execution to its existing run. Use **Recorded status** to find failures, pauses,
+successes and other outcomes. Check the worker summary to confirm live activity.
 A successful sample verifies only its selected scope. Use inventory for current
 whole-file coverage.
 
 `GET /api/runs?status=paused&limit=10` lists runs by creation time and ID,
 newest first. Both parameters are optional. The limit is 1–50. Pass the returned
 `next_before` UUID as `before` with the same filter to read the next page.
-A null cursor marks the end. The list includes legacy runs. Open a row for the
-pinned `GET /api/runs/<uuid>` snapshot, which samples up to ten entries per
-diagnostic section. **Refresh status** updates the selected history page.
+A null cursor marks the end. The API returns `410` if the cursor run was removed.
+Use **Newer** or change the filter to continue browsing. The list includes legacy
+runs. Open a row for the pinned `GET /api/runs/<uuid>` snapshot, which samples up
+to ten entries per diagnostic section. **Refresh status** updates the selected history page.
 The existing graceful pause control requests a checkpoint. Check worker liveness
 again to verify exit.
 

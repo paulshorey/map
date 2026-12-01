@@ -833,7 +833,11 @@ does not block uncapped imports or require spending approval.
 
 ### Live monitor
 
-The dashboard's first panel (`GET /api/monitor`, refreshed every 10 seconds) shows:
+The worker summary above the live monitor shows confirmed and unconfirmed workers, with
+links to their pinned runs. See the [dashboard run history guide](../apps/ingestion/README.md#run-history-and-operator-roadmap)
+to find previous runs by recorded outcome.
+
+The live monitor (`GET /api/monitor`, refreshed every 10 seconds) shows:
 
 - the running (or latest) run: per-stage done/total bars, active, quota-waiting and quarantined
   records, the finish rate (over the last 15 minutes, or the stage's age if younger), and

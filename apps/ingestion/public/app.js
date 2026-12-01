@@ -199,10 +199,19 @@ function renderWorkers(o) {
     return;
   }
   const queue = o.import_queue;
-  const pending = queue?.active && queue.journal_available
-    ? ` · ${number(queue.counts.pending)} pending in queue` : "";
+  let queueSummary = "";
+  if (queue?.journal_available) {
+    const statuses = { pending: "pending", running: "running", waiting_quota: "waiting for quota", needs_attention: "need attention", stopped: "stopped" };
+    const unfinished = Object.entries(statuses)
+      .filter(([status]) => queue.counts[status])
+      .map(([status, name]) => `${number(queue.counts[status])} ${name}`);
+    const queueLabel = queue.active ? "Active queue" : `Last recorded queue (${label(queue.recorded_status)})`;
+    queueSummary = `<p>${esc(queueLabel)} · ${esc(unfinished.join(" · ") || "0 unfinished")}</p>`;
+  } else if (queue?.active) {
+    queueSummary = "<p>Active queue · journal unavailable on this host</p>";
+  }
   $("workers").innerHTML = `<h2>${number(workers.confirmed)} confirmed ingestion worker${workers.confirmed === 1 ? "" : "s"}</h2>
-    <p>${number(workers.unconfirmed)} unconfirmed${pending} · Checked ${date(o.observed_at)}</p>
+    <p>${number(workers.unconfirmed)} unconfirmed · Checked ${date(o.observed_at)}</p>${queueSummary}
     ${workers.workers.map((w) => `<p>${badge(w.liveness)} <strong>${esc(w.source)}</strong> · ${esc(label(w.current_stage))} · heartbeat ${date(w.heartbeat_at)}
       ${w.stop_requested ? " · pause requested" : ""} <button class="small-button" data-inspect="${esc(w.run_id)}">Inspect run</button></p>`).join("")}`;
 }
@@ -228,7 +237,8 @@ async function loadHistory() {
       <td><strong>${esc(r.source)}</strong><span class="subtext">${esc(r.logical_path)}</span></td>
       <td>${badge(r.status)}${r.managed ? "" : '<span class="subtext">Legacy run</span>'}</td>
       <td>${esc(label(r.current_stage))}<span class="subtext">${esc(r.stop_reason ? label(r.stop_reason) : "—")}</span></td>
-      <td>${date(r.created_at)}</td><td><button class="small-button" data-inspect="${esc(r.id)}">Inspect</button></td>
+      <td>${date(r.created_at)}${r.last_execution_started_at ? `<span class="subtext">${r.last_execution_finished_at ? `Last execution finished ${date(r.last_execution_finished_at)}` : `Last execution started ${date(r.last_execution_started_at)}`}</span>` : ""}</td>
+      <td><button class="small-button" data-inspect="${esc(r.id)}">Inspect</button></td>
     </tr>`).join("");
     $("history-message").textContent = page.runs.length
       ? `Page ${historyCursors.length} · ${page.runs.length} runs` : "No tracked runs match this selection.";
@@ -557,14 +567,15 @@ document.addEventListener("click", async (e) => {
     }
   }
   if (b.dataset.pause) {
+    const runId = b.dataset.pause;
     try {
       b.disabled = true;
-      await api(`/api/runs/${b.dataset.pause}/pause`, "POST", {});
-      toast("Pause requested; the current unit may still be finishing.");
-      await openRun(b.dataset.pause);
+      await api(`/api/runs/${runId}/pause`, "POST", {});
+      toast(`Pause requested for run ${runId}. The current unit may still be finishing.`);
+      if (selectedRun === runId) await openRun(runId);
       await refresh();
     } catch (e) {
-      toast(e.message);
+      toast(`Pause request for run ${runId} failed. ${e.message}`);
       b.disabled = false;
     }
   }

@@ -271,8 +271,11 @@ export function createDashboard(port: number) {
           return;
         }
         try {
-          json(200, await listRuns(db, page));
-        } catch {
+          const history = await listRuns(db, page);
+          if (history) json(200, history);
+          else json(410, { error: "This page cursor is gone. Choose Newer or change the status filter." });
+        } catch (error) {
+          console.error("Run history query failed:", error);
           json(503, { error: "Run history is unavailable. Retry when the database is reachable." });
         }
         return;
