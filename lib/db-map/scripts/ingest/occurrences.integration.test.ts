@@ -199,8 +199,14 @@ test(
       process.exitCode = 0;
       assert.deepEqual(await versionReceipt(), before);
 
-      // A later run reuses the completed extraction and has no records of its own.
-      await runOrchestration(db, options);
+      // A fresh run reuses the completed extraction. It must still account for the
+      // retired input and stop before normalization.
+      await assert.rejects(
+        runOrchestration(db, { ...options, stopAfter: "normalize" }),
+        (error: Error) =>
+          error.message ===
+          `Pinned input/output changed for ${untouched}; start a new run`,
+      );
       process.exitCode = 0;
       const { rows: reused } = await db.query<{
         leftovers: number;
