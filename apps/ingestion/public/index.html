@@ -19,6 +19,7 @@
       ><button class="nav" id="attention-nav">
         ◉ &nbsp; Needs attention <span id="attention-count">—</span>
       </button>
+      <a class="nav" href="#run-history">Run history</a>
       <div class="workspace-label categories-label">CATEGORIES</div>
       <div id="category-nav"></div>
       <div class="sidebar-bottom">
@@ -46,6 +47,9 @@
       <div id="notice" role="status" hidden></div>
       <div id="maintenance" role="status" hidden></div>
       <div id="error" role="alert" hidden></div>
+      <section id="workers" class="operations" aria-label="Worker status">
+        <h2>Ingestion workers</h2><p>Checking worker identity and locks…</p>
+      </section>
       <section id="monitor" class="monitor" aria-label="Live import monitor">
         <h2>Live monitor</h2>
         <p>Loading progress, quota and data quality…</p>
@@ -57,6 +61,30 @@
       >
         <h2>Pipeline operations</h2>
         <p>Loading worker evidence…</p>
+      </section>
+      <section id="run-history" class="inventory-panel" aria-labelledby="history-heading">
+        <div class="panel-top">
+          <div><h2 id="history-heading">Run history</h2><p>Newest created first. Check the worker summary to confirm live activity.</p></div>
+          <label>Recorded status
+            <select id="run-status">
+              <option value="">All statuses</option>
+              <option value="failed">Failed</option><option value="paused">Paused</option>
+              <option value="succeeded">Succeeded</option><option value="interrupted">Interrupted</option>
+              <option value="waiting_budget">Waiting for budget</option><option value="partial">Partial</option>
+              <option value="running">Running</option><option value="planned">Planned</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          </label>
+        </div>
+        <div class="table-scroll"><table>
+          <thead><tr><th>Source / file</th><th>Recorded status</th><th>Stage / stop reason</th><th>Created</th><th>Details</th></tr></thead>
+          <tbody id="run-rows"></tbody>
+        </table></div>
+        <div class="table-footer">
+          <span id="history-message" role="status">Loading runs…</span>
+          <div><button id="history-newer" class="small-button" disabled>Newer</button>
+          <button id="history-older" class="small-button" disabled>Older</button></div>
+        </div>
       </section>
       <section class="stats" aria-label="Inventory summary">
         <button class="stat" data-view="all">
@@ -144,13 +172,13 @@
     <dialog id="detail">
       <div class="drawer-heading">
         <div>
-          <div class="eyebrow">FILE WORKSPACE</div>
+          <div class="eyebrow" id="drawer-label">FILE WORKSPACE</div>
           <h2 id="detail-name">File detail</h2>
         </div>
         <button
           id="close-detail"
           class="icon-button"
-          aria-label="Close file detail"
+          aria-label="Close details"
         >
           ×
         </button>

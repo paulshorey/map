@@ -1,3 +1,4 @@
+import { historyParams, listRuns } from "./run-history.js";
 import { getOverview } from "@lib/db-map/sql/ingestion-overview";
 import {
   createServer,
@@ -262,6 +263,22 @@ export function createDashboard(port: number) {
           invalidate();
           return;
         }
+      }
+      if (req.method === "GET" && url.pathname === "/api/runs") {
+        const page = historyParams(url.searchParams);
+        if (!page) {
+          json(400, { error: "Expected a recorded run status, UUID cursor and limit from 1 to 50" });
+          return;
+        }
+        try {
+          const history = await listRuns(db, page);
+          if (history) json(200, history);
+          else json(410, { error: "This page cursor is gone. Choose Newer or change the status filter." });
+        } catch (error) {
+          console.error("Run history query failed:", error);
+          json(503, { error: "Run history is unavailable. Retry when the database is reachable." });
+        }
+        return;
       }
       const runMatch = url.pathname.match(
         /^\/api\/runs\/([\da-f-]+)(\/pause)?$/i,

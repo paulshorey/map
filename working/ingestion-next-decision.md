@@ -2,6 +2,8 @@
 
 The goal is to help someone find a place worth visiting by category, location and, for events, date. The next release should bring reviewed botanical gardens to the public map while preserving its campground coverage. This roadmap supersedes the October and November work orders. Use the [operations runbook](../data/ingestion-agents.md) for current queue state, commands and recovery.
 
+The [private dashboard roadmap](../apps/ingestion/README.md#run-history-and-operator-roadmap) covers worker monitoring, run history and recovery. While the two-file MusicBrainz and RIDB queue progresses, operators can inspect its worker and look up previous attempts by recorded outcome.
+
 ## Development baseline on December 1, 2026
 
 The checkout contains all 248 cataloged captures. At the last scan 154 present files were classified for import, 15 needed an eligibility or category decision, and 79 were supporting, alternate or ignored. Four historical campground test paths were absent. The following counts include the Biennale.com verification below. They measure whole-file structural coverage. Sample-based quality decisions are tracked separately.

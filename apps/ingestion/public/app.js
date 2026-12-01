@@ -192,6 +192,82 @@ function render() {
     $("notice").hidden = false;
   }
 }
+function renderWorkers(o) {
+  const workers = o.worker_liveness;
+  if (!workers) {
+    $("workers").innerHTML = "<h2>Worker status unavailable</h2><p>Worker identity and locks could not be checked.</p>";
+    return;
+  }
+  const queue = o.import_queue;
+  let queueSummary = "";
+  if (queue?.journal_available) {
+    const statuses = { pending: "pending", running: "running", waiting_quota: "waiting for quota", needs_attention: "need attention", stopped: "stopped" };
+    const unfinished = Object.entries(statuses)
+      .filter(([status]) => queue.counts[status])
+      .map(([status, name]) => `${number(queue.counts[status])} ${name}`);
+    const queueLabel = queue.active ? "Active queue" : `Last recorded queue (${label(queue.recorded_status)})`;
+    queueSummary = `<p>${esc(queueLabel)} · ${esc(unfinished.join(" · ") || "0 unfinished")}</p>`;
+  } else if (queue?.active) {
+    queueSummary = "<p>Active queue · journal unavailable on this host</p>";
+  }
+  $("workers").innerHTML = `<h2>${number(workers.confirmed)} confirmed ingestion worker${workers.confirmed === 1 ? "" : "s"}</h2>
+    <p>${number(workers.unconfirmed)} unconfirmed · Checked ${date(o.observed_at)}</p>${queueSummary}
+    ${workers.workers.map((w) => `<p>${badge(w.liveness)} <strong>${esc(w.source)}</strong> · ${esc(label(w.current_stage))} · heartbeat ${date(w.heartbeat_at)}
+      ${w.stop_requested ? " · pause requested" : ""} <button class="small-button" data-inspect="${esc(w.run_id)}">Inspect run</button></p>`).join("")}`;
+}
+
+let historyCursors = [null], historyNext = null, historyEpoch = 0;
+
+async function loadHistory() {
+  const epoch = ++historyEpoch;
+  const before = historyCursors.at(-1);
+  const status = $("run-status").value;
+  const params = new URLSearchParams();
+  if (status) params.set("status", status);
+  if (before) params.set("before", before);
+  $("history-message").textContent = "Loading runs…";
+  $("history-newer").disabled = $("history-older").disabled = true;
+  historyNext = null;
+  $("run-rows").replaceChildren();
+  try {
+    const page = await api("/api/runs?" + params);
+    if (epoch !== historyEpoch) return;
+    historyNext = page.next_before;
+    $("run-rows").innerHTML = page.runs.map((r) => `<tr>
+      <td><strong>${esc(r.source)}</strong><span class="subtext">${esc(r.logical_path)}</span></td>
+      <td>${badge(r.status)}${r.managed ? "" : '<span class="subtext">Legacy run</span>'}</td>
+      <td>${esc(label(r.current_stage))}<span class="subtext">${esc(r.stop_reason ? label(r.stop_reason) : "—")}</span></td>
+      <td>${date(r.created_at)}${r.last_execution_started_at ? `<span class="subtext">${r.last_execution_finished_at ? `Last execution finished ${date(r.last_execution_finished_at)}` : `Last execution started ${date(r.last_execution_started_at)}`}</span>` : ""}</td>
+      <td><button class="small-button" data-inspect="${esc(r.id)}">Inspect</button></td>
+    </tr>`).join("");
+    $("history-message").textContent = page.runs.length
+      ? `Page ${historyCursors.length} · ${page.runs.length} runs` : "No tracked runs match this selection.";
+  } catch (e) {
+    if (epoch === historyEpoch) $("history-message").textContent = e.message;
+  } finally {
+    if (epoch === historyEpoch) {
+      $("history-older").disabled = !historyNext;
+      $("history-newer").disabled = historyCursors.length === 1;
+    }
+  }
+}
+
+$("run-status").onchange = () => { historyCursors = [null]; void loadHistory(); };
+$("history-older").onclick = () => { if (historyNext) { historyCursors.push(historyNext); void loadHistory(); } };
+$("history-newer").onclick = () => { if (historyCursors.length > 1) { historyCursors.pop(); void loadHistory(); } };
+void loadHistory();
+
+function inspectFromList(id) {
+  if (dirty) return;
+  detailEpoch++;
+  currentId = null;
+  $("drawer-label").textContent = "RUN DETAILS";
+  $("detail-name").textContent = "Ingestion run";
+  $("detail-body").innerHTML = '<section id="run-evidence" class="detail-section"></section>';
+  if (!$("detail").open) $("detail").showModal();
+  void openRun(id);
+}
+
 function renderQueueEvidence(queue) {
   if (!queue || queue.evidence === "none") return "";
   const current = queue.current;
@@ -232,7 +308,7 @@ function renderOperations(o) {
     )
     .join("");
   panel.innerHTML = `<h2>${esc(label(o.decision.action))}</h2><p>${esc(o.decision.reason || o.decision.item?.reason || o.execution?.logical_path || "No active worker")}</p>
-    ${o.worker_liveness ? `<p>${number(o.worker_liveness.confirmed)} confirmed managed workers · ${number(o.worker_liveness.unconfirmed)} unconfirmed · ${number(o.summary.ready_to_verify)} files ready to verify</p>` : ""}
+    <p>${number(o.summary.ready_to_verify)} files ready to verify</p>
     ${o.components.local.jobs.some((job) => job.assessment === "terminal_execution") ? `<p class="muted-note">${number(o.components.local.jobs.filter((job) => job.assessment === "terminal_execution").length)} unfinished journals reference terminal executions.</p>` : ""}
     ${renderQueueEvidence(o.import_queue)}
     ${o.recent_executions?.length ? `<details><summary>Recent executions</summary><ul>${o.recent_executions.map((execution) => `<li>${esc(execution.file)} · ${esc(label(execution.status))} · ${date(execution.finished_at)}${execution.stop_reason ? ` · ${esc(label(execution.stop_reason))}` : ""}</li>`).join("")}</ul></details>` : ""}
@@ -270,6 +346,7 @@ async function refresh() {
     $("error").hidden = true;
     render();
     if (currentId) updateSummary();
+    renderWorkers(operations);
     try {
       renderOperations(operations);
     } catch (e) {
@@ -277,6 +354,7 @@ async function refresh() {
         "<h2>Worker evidence unavailable</h2><p>Inventory remains visible. Inspect ingest:overview for the current error.</p>";
     }
   } catch (e) {
+    $("workers").innerHTML = "<h2>Worker status unavailable</h2><p>The latest check failed. Refresh to retry.</p>";
     error(e);
     $("connection").textContent = "Refresh failed · showing last evidence";
   } finally {
@@ -335,6 +413,7 @@ async function openFile(id) {
   const f = snapshot.files.find((f) => f.id === id);
   if (!f) return;
   let editVersion = f.updated_at;
+  $("drawer-label").textContent = "FILE WORKSPACE";
   $("detail-name").textContent = f.logical_path.split("/").at(-1);
   $("detail-body").innerHTML =
     `<section class="detail-section" id="file-summary">${summary(f)}</section>
@@ -410,10 +489,17 @@ async function openRun(id, quiet = false) {
         [...d.attemptProblems, ...d.recentAttempts].map((a) => [a.id, a]),
       ).values(),
     ];
-    container.innerHTML = `<button class="small-button" data-run="${esc(id)}">Refresh attempt evidence</button><p class="muted-note">Snapshot: ${date(r.inspected_at)}</p><p><code>${esc(id)}</code></p><p class="muted-note">${esc(r.stop_reason || r.status)} · Scope: ${d.scopeRecords} records · Verified: ${date(r.verified_at)}</p>
-    ${r.managed && r.status === "running" ? `<button class="small-button" data-pause="${r.id}">${r.stop_requested ? "Pause already requested" : "Request graceful pause"}</button>` : ""}
+    const inspectCommand = `pnpm --filter @lib/db-map ingest:status --run ${id} --json`;
+    container.innerHTML = `<p><strong>${esc(r.source)}</strong> · ${esc(r.logical_path)}</p>
+    <p>${badge(r.status)} · ${esc(label(r.current_stage))}${r.fatal_error ? ` · ${esc(r.fatal_error)}` : ""}</p>
+    <p><code>${esc(inspectCommand)}</code> <button class="small-button" data-copy="${esc(inspectCommand)}">Copy diagnostic command</button></p>
+    <button class="small-button" data-run="${esc(id)}">Refresh attempt evidence</button><p class="muted-note">Snapshot: ${date(r.inspected_at)}</p><p><code>${esc(id)}</code></p><p class="muted-note">${esc(r.stop_reason || r.status)} · ${r.managed ? number(d.scopeRecords) + " records in scope" : "Legacy scope unavailable"} · ${r.verified_at ? "Verified " + date(r.verified_at) : "No verification recorded"}</p>
+    ${r.managed && r.status === "running" ? `<button class="small-button" data-pause="${esc(r.id)}" ${r.stop_requested ? "disabled" : ""}>${r.stop_requested ? "Pause already requested" : "Request graceful pause"}</button>` : ""}
     <div class="detail-badges">${d.attempts.map((a) => badge(a.stage + ": " + a.status + " " + a.targets)).join("")}</div>
-    ${d.executions.map((e) => `<p class="muted-note">${esc(e.host)}:${e.pid} · ${esc(e.status)} · heartbeat ${date(e.heartbeat_at)}${e.heartbeat_stale ? " · suspected interrupted" : ""}</p>`).join("")}
+    <h3>Execution attempts</h3>
+    ${d.executions.length ? d.executions.map((e) => `<p><code>${esc(e.id)}</code> · ${badge(e.status)} · ${esc(e.host)}:${esc(e.pid)}<br>
+      Started ${date(e.started_at)} · ${e.finished_at ? "finished " + date(e.finished_at) : "heartbeat " + date(e.heartbeat_at)}
+      ${e.heartbeat_stale ? " · stale heartbeat" : ""}${e.stop_reason ? " · " + esc(label(e.stop_reason)) : ""}</p>`).join("") : "<p>No execution attempts recorded.</p>"}
     ${!r.managed ? `<p class="muted-note">Legacy run: immutable attempt history is unavailable. Inspect legacy jobs and source-wide evidence below.</p>` : ""}
     ${attempts.map((a) => `<details class="attempt-card"><summary>${esc(a.stage)} · ${esc(a.source_record_id || a.target_key)} · ${esc(a.status)}</summary><p>${date(a.started_at)} → ${date(a.finished_at)}</p>${a.error?.message ? `<p class="error-text">${esc(a.error.message)}</p>` : ""}<pre>${esc(JSON.stringify({ input: a.input, output: a.output, error: a.error }, null, 2))}</pre>${a.source_record_id && r.source ? `<button class="small-button" data-copy="${esc("pnpm --filter @lib/db-map ingest:trace --source " + quote(r.source) + " --record " + quote(a.source_record_id))}">Copy record trace command</button>` : ""}</details>`).join("")}
     <details class="json-summary"><summary>Full diagnostic snapshot (includes legacy evidence)</summary><pre>${esc(JSON.stringify(d, null, 2))}</pre></details><p class="muted-note">Latest 10 entries per diagnostic section. Attempt history remains in PostgreSQL; samples are not the full history. A stale heartbeat does not prove why a process stopped.</p>`;
@@ -447,7 +533,7 @@ $("search").oninput = render;
 $("category").onchange = render;
 $("disposition").onchange = render;
 $("refresh-data").onclick = async () => {
-  await refresh();
+  await Promise.all([refresh(), refreshMonitor(), loadHistory()]);
   if (selectedRun) await openRun(selectedRun, true);
 };
 $("scan").onclick = async () => {
@@ -470,6 +556,7 @@ document.addEventListener("click", async (e) => {
     render();
   }
   if (b.dataset.file) await openFile(b.dataset.file);
+  if (b.dataset.inspect) inspectFromList(b.dataset.inspect);
   if (b.dataset.run) await openRun(b.dataset.run);
   if (b.dataset.copy) {
     try {
@@ -480,14 +567,15 @@ document.addEventListener("click", async (e) => {
     }
   }
   if (b.dataset.pause) {
+    const runId = b.dataset.pause;
     try {
       b.disabled = true;
-      await api(`/api/runs/${b.dataset.pause}/pause`, "POST", {});
-      toast("Pause requested; the current unit may still be finishing.");
-      await openRun(b.dataset.pause);
+      await api(`/api/runs/${runId}/pause`, "POST", {});
+      toast(`Pause requested for run ${runId}. The current unit may still be finishing.`);
+      if (selectedRun === runId) await openRun(runId);
       await refresh();
     } catch (e) {
-      toast(e.message);
+      toast(`Pause request for run ${runId} failed. ${e.message}`);
       b.disabled = false;
     }
   }
