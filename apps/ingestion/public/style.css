@@ -923,3 +923,11 @@ dialog::backdrop {
   width: 100%;
   font-size: 13px;
 }
+
+#run-history {
+  margin-bottom: 24px;
+}
+#run-history .subtext {
+  display: block;
+  overflow-wrap: anywhere;
+}

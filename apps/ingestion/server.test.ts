@@ -1,3 +1,4 @@
+import { historyParams } from "./run-history.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -152,4 +153,14 @@ test("the monitor returns a bounded queue window around the current entry with f
   assert.equal(w.entries_total, 200);
   assert.deepEqual(w.entry_counts, { succeeded: 120, pending: 80 });
   assert.equal(queueWindow(null), null);
+});
+
+test("run history validates recorded states, bounded pages and opaque run IDs", () => {
+  const id = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb";
+  assert.deepEqual(historyParams(new URLSearchParams()), { limit: 10, status: null, before: null });
+  assert.deepEqual(historyParams(new URLSearchParams({ limit: "50", status: "waiting_budget", before: id })),
+    { limit: 50, status: "waiting_budget", before: id });
+  for (const query of ["limit=0", "limit=51", "limit=1.5", "status=finished", "before=invalid", "before="]) {
+    assert.equal(historyParams(new URLSearchParams(query)), null, query);
+  }
 });

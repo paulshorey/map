@@ -1,3 +1,4 @@
+import { historyParams, listRuns } from "./run-history.js";
 import { getOverview } from "@lib/db-map/sql/ingestion-overview";
 import {
   createServer,
@@ -262,6 +263,19 @@ export function createDashboard(port: number) {
           invalidate();
           return;
         }
+      }
+      if (req.method === "GET" && url.pathname === "/api/runs") {
+        const page = historyParams(url.searchParams);
+        if (!page) {
+          json(400, { error: "Expected a recorded run status, UUID cursor and limit from 1 to 50" });
+          return;
+        }
+        try {
+          json(200, await listRuns(db, page));
+        } catch {
+          json(503, { error: "Run history is unavailable. Retry when the database is reachable." });
+        }
+        return;
       }
       const runMatch = url.pathname.match(
         /^\/api\/runs\/([\da-f-]+)(\/pause)?$/i,
