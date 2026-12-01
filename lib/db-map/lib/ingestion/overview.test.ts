@@ -12,8 +12,10 @@ import {
 import type { QueueState } from "../../scripts/ingest/import-queue.js";
 import {
   performanceOpportunities,
+  summarizeCategoryCoverage,
   summarizeInventory,
 } from "../../sql/ingestion-overview.js";
+
 test("missing captures keep history without inflating the current workload", () => {
   const file = {
     missing_at: null,
@@ -52,6 +54,40 @@ test("missing captures keep history without inflating the current workload", () 
     },
   });
 });
+
+test("a missing required capture cannot satisfy category coverage with historical evidence", () => {
+  const file = {
+    id: "capture",
+    logical_path: "data/poi/gardens.json",
+    missing_at: null,
+    coverage: "complete",
+  } as const;
+  const catalog = [{ file: file.logical_path, category: "botanical_garden", required: true }];
+  const quality = new Map([[file.id, { decision: "accepted" }]]);
+  const complete = {
+    category: "botanical_garden",
+    filtered: false,
+    expected_files: 1,
+    missing: 0,
+    structural_complete: 1,
+    quality_reviewed: 1,
+    complete: true,
+  };
+  assert.deepEqual(summarizeCategoryCoverage(catalog, [file], quality), [complete]);
+  assert.deepEqual(
+    summarizeCategoryCoverage(catalog, [{ ...file, missing_at: "2026-12-01" }], quality),
+    [{ ...complete, missing: 1, structural_complete: 0, quality_reviewed: 0, complete: false }],
+  );
+  assert.deepEqual(
+    summarizeCategoryCoverage(catalog, [file], quality, file.logical_path),
+    [{ ...complete, filtered: true }],
+  );
+  assert.deepEqual(
+    summarizeCategoryCoverage(catalog, [{ ...file, coverage: "unstarted" }], new Map()),
+    [{ ...complete, structural_complete: 0, quality_reviewed: 0, complete: false }],
+  );
+});
+
 test("unknown database evidence cannot imply launch or empty healthy summary", () => {
   const view: OperationsOverview = {
     schema_version: 1,

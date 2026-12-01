@@ -30,8 +30,9 @@ export interface OverviewOptions {
   offset?: number;
   includeInventory?: boolean;
 }
+type OverviewFile = Awaited<ReturnType<typeof getInventory>>["files"][number];
 type SummaryFile = Pick<
-  Awaited<ReturnType<typeof getInventory>>["files"][number],
+  OverviewFile,
   "missing_at" | "disposition" | "coverage" | "execution" | "degraded"
 >;
 
@@ -66,6 +67,44 @@ export function summarizeInventory(files: SummaryFile[]) {
     degraded_records: classified.reduce((n, f) => n + f.degraded, 0),
   };
 }
+
+export function summarizeCategoryCoverage(
+  catalog: Pick<
+    Awaited<ReturnType<typeof expectedCaptures>>[number],
+    "file" | "category" | "required"
+  >[],
+  files: Pick<OverviewFile, "id" | "logical_path" | "missing_at" | "coverage">[],
+  quality: ReadonlyMap<string, { decision: string }>,
+  fileFilter?: string,
+) {
+  const required = catalog.filter(
+    (capture) => capture.required && (!fileFilter || capture.file === fileFilter),
+  );
+  const present = new Map(
+    files.filter((file) => !file.missing_at).map((file) => [file.logical_path, file]),
+  );
+  const categories = new Set(required.map((capture) => capture.category));
+  return [...categories].map((category) => {
+    const known = required
+      .filter((capture) => capture.category === category)
+      .map((capture) => present.get(capture.file));
+    return {
+      category,
+      filtered: Boolean(fileFilter),
+      expected_files: known.length,
+      missing: known.filter((file) => !file).length,
+      structural_complete: known.filter((file) => file?.coverage === "complete")
+        .length,
+      quality_reviewed: known.filter(
+        (file) => file && quality.get(file.id)?.decision === "accepted",
+      ).length,
+      complete: known.every(
+        (file) => file?.coverage === "complete" && quality.get(file.id)?.decision === "accepted",
+      ),
+    };
+  });
+}
+
 export function performanceOpportunities(
   metrics: any[],
   concurrency: number,
@@ -396,39 +435,12 @@ export async function getOverview(
       )
     ).rows;
     const quality = new Map(reviews.map((r) => [r.inventory_id, r]));
-    const category_coverage = [
-      ...new Set(catalog.filter((c) => c.required).map((c) => c.category)),
-    ]
-      .map((category) => {
-        const required = catalog.filter(
-          (c) =>
-            c.required &&
-            c.category === category &&
-            (!options.file || c.file === options.file),
-        );
-        const known = required.map((c) =>
-          inventory.files.find((f) => f.logical_path === c.file && !f.missing_at),
-        );
-        return {
-          category,
-          filtered: Boolean(options.file),
-          expected_files: required.length,
-          missing: known.filter((f) => !f).length,
-          structural_complete: known.filter((f) => f?.coverage === "complete")
-            .length,
-          quality_reviewed: known.filter(
-            (f) => f && quality.get(f.id)?.decision === "accepted",
-          ).length,
-          complete:
-            required.length > 0 &&
-            known.every(
-              (f) =>
-                f?.coverage === "complete" &&
-                quality.get(f.id)?.decision === "accepted",
-            ),
-        };
-      })
-      .filter((c) => c.expected_files > 0);
+    const category_coverage = summarizeCategoryCoverage(
+      catalog,
+      inventory.files,
+      quality,
+      options.file,
+    );
     const queue = buildImportQueue(inventory, control);
     const interventions: any[] = issues.map((x) => ({
       ...x,

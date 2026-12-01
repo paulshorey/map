@@ -69,12 +69,17 @@ function render() {
     ? `Maintenance: new managed runs are blocked. ${snapshot.control.reason || ""} Use ingest:control list --json to inspect workers and gate ownership.`
     : "";
   const present = snapshot.files.filter((f) => !f.missing_at);
+  const attention = snapshot.files.filter(
+    (f) => f.attention && (!f.missing_at || snapshot.requiredMissing.has(f.logical_path)),
+  );
   const { summary } = snapshot;
   const files = view === "missing"
     ? snapshot.files.filter((f) => f.missing_at)
-    : present;
+    : view === "attention"
+      ? attention
+      : present;
   $("nav-count").textContent = number(summary.present);
-  $("attention-count").textContent = number(present.filter((f) => f.attention).length);
+  $("attention-count").textContent = number(attention.length);
   $("stat-total").textContent = number(summary.present);
   $("stat-complete").textContent = number(summary.complete);
   $("stat-partial").textContent = number(summary.coverage_counts.partial + summary.ready_to_verify);
@@ -99,10 +104,11 @@ function render() {
         `<button class="category-button ${$("category").value === cat ? "active" : ""}" data-category="${esc(cat)}"><span>${esc(label(cat))}</span><small>${c.complete}/${c.total}</small></button>`,
     )
     .join("");
-  const categoryValue = counts.has($("category").value) ? $("category").value : "";
+  const categories = new Set(snapshot.files.map((f) => f.category_slug || "unassigned"));
+  const categoryValue = categories.has($("category").value) ? $("category").value : "";
   $("category").innerHTML =
     '<option value="">All categories</option>' +
-    [...counts.keys()]
+    [...categories]
       .sort()
       .map((cat) => `<option value="${esc(cat)}">${esc(label(cat))}</option>`)
       .join("");
@@ -122,8 +128,7 @@ function render() {
     if ($("disposition").value && f.disposition !== $("disposition").value)
       return false;
     return (
-      view === "all" || view === "missing" ||
-      (view === "attention" && f.attention) ||
+      ["all", "missing", "attention"].includes(view) ||
       (view === "unfinished" && f.disposition === "import" && isUnfinished(f)) ||
       (view === "review" && f.disposition === "needs_review") ||
       (f.coverage === view &&
@@ -248,7 +253,20 @@ async function refresh() {
   loading = true;
   try {
     const operations = await api("/api/overview?inventory=1");
-    snapshot = operations.inventory && { ...operations.inventory, summary: operations.summary };
+    const requiredMissing = new Set(
+      operations.interventions
+        .filter((x) => [
+          "expected_capture_missing",
+          "expected_capture_scan_stale",
+          "expected_capture_presence_unknown",
+        ].includes(x.code))
+        .map((x) => x.file),
+    );
+    snapshot = operations.inventory && {
+      ...operations.inventory,
+      summary: operations.summary,
+      requiredMissing,
+    };
     $("error").hidden = true;
     render();
     if (currentId) updateSummary();
