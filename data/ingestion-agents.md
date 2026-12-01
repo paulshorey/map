@@ -48,7 +48,7 @@ require the primary checkout.
    reports current builds and artifacts newer than the matching whole-file verification.
    `summary.discovered` and the CLI file page totals include historical entries. `summary.present`
    and `summary.missing` split that total. Missing paths remain inspectable in inventory and the
-   dashboard’s Missing tab. Required missing paths also appear in Needs attention.
+   dashboard’s Missing tab. Required missing paths with an inventory entry also appear in Needs attention.
    Capture warnings distinguish a file on disk awaiting a scan from a missing file.
 
 For diagnosis by failure class, see the [troubleshooting table](poi-ingestion.md#troubleshooting-and-optimization).
