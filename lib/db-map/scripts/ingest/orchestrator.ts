@@ -561,10 +561,16 @@ async function extractFile(
     duplicates: 0,
     collisions: 0,
   };
-  await db.query(
-    `UPDATE research_source_file_versions SET status = 'extracting' WHERE id = $1`,
-    [ctx.fileVersionId],
-  );
+  // A bounded replay owns its extraction ledger, but cannot supersede an
+  // already completed whole-file extraction (including on interruption/error).
+  const preserveCompletedFile = ctx.fileAlreadyComplete &&
+    (opts.limit !== undefined || !!opts.record);
+  if (!preserveCompletedFile) {
+    await db.query(
+      `UPDATE research_source_file_versions SET status = 'extracting' WHERE id = $1`,
+      [ctx.fileVersionId],
+    );
+  }
   console.log(`Extract: starting ${ctx.resolved.logicalPath}`);
   const extractor = getExtractor(ctx.resolved.source.meta.slug);
 
@@ -731,11 +737,18 @@ async function extractFile(
       }
     }
   } catch (error) {
-    await db.query(
-      `UPDATE research_source_file_versions SET status='failed', error=$2 WHERE id=$1`,
-      [ctx.fileVersionId, (error as Error).message],
-    );
+    if (!preserveCompletedFile) {
+      await db.query(
+        `UPDATE research_source_file_versions SET status='failed', error=$2 WHERE id=$1`,
+        [ctx.fileVersionId, (error as Error).message],
+      );
+    }
     throw error;
+  }
+  if (preserveCompletedFile) {
+    if (opts.record && !stats.seen && !execution?.stopped)
+      throw new Error(`Record ${opts.record} was not found in the completed capture`);
+    return stats;
   }
 
   const complete =
@@ -974,7 +987,10 @@ async function freezeItems(
                 AND last.extract_state IN ('written','unchanged')
                 AND last.run_id=(
                   SELECT l.run_id FROM research_ingest_run_records l
+                  JOIN research_source_file_versions fv ON fv.id=l.source_file_version_id
                   WHERE l.source_file_version_id=$2
+                    -- A later bounded replay cannot replace the last whole-file membership.
+                    AND (fv.completed_at IS NULL OR l.last_attempt_at <= fv.completed_at)
                   ORDER BY l.last_attempt_at DESC NULLS LAST, l.id DESC LIMIT 1)))
       ORDER BY rr.source_record_id, rr.last_attempt_at DESC, rr.id DESC
     )

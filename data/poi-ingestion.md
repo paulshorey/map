@@ -267,6 +267,27 @@ pnpm --silent --filter @lib/db-map ingest:quality review --file <logical-path> \
   --decision accepted --records <source-id,source-id> --reason '<sample evidence>' --json
 ```
 
+### Recover one reviewed exclusion
+
+When a repaired normalizer is ready to retry an excluded record, check the issue,
+current capture hash, extractor version, natural ID and exclusion reason first. Use
+a fresh supervised cohort pinned to that ID. A normal run can reuse the completed
+extraction and still find the old row retired. Explicit extraction replays the
+captured row and reactivates it. Use `--reprocess all` when the failed normalization
+also needs a fresh attempt. For example, for the reviewed BGCI GardenSearch case:
+
+```sh
+pnpm --silent --filter @lib/db-map ingest:supervise smoke --timeout-seconds 60 -- \
+  data/poi/botanical_gardens_data/bgci_gardens_full.json --category botanical_garden \
+  --record 3903 --reprocess all --max-llm-requests 2 --max-cost-usd 0.10 --geocode-limit 4
+```
+
+A bounded replay of a completed file writes its own extraction attempts and run
+items. The file keeps its whole-file status, row count and completion time. Read
+those values back, confirm the original exclusion and the disposition of other
+retired records, then check the new record's verification, provider calls and
+published fields. If the run stops, diagnose the pinned execution before resuming.
+
 ## Bounded stage diagnostics
 
 ```bash
