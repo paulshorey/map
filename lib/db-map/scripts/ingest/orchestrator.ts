@@ -6,7 +6,10 @@ import { refreshRunReviewFlags } from "../../sql/review-flags.js";
 import { locationReadySql } from "./location.js";
 import { measureDatabase } from "./database-telemetry.js";
 import { runRecordScheduler } from "./record-scheduler.js";
-import { UNLOCATED_DROPPED } from "../../sql/ingestion-tasks.js";
+import {
+  UNLOCATED_DROPPED,
+  locatedBetween,
+} from "../../sql/ingestion-tasks.js";
 import { EmbeddingBatcher } from "./embedding-batcher.js";
 import { buildEmbedText } from "./embed.js";
 import { configureLlmConcurrency, canonicalLane } from "./concurrency.js";
@@ -1326,7 +1329,7 @@ export async function runOrchestration(
     configureLlmConcurrency(opts.llmConcurrency ?? 4);
     const embeddings = new EmbeddingBatcher(db);
     let geocodeCalls = 0;
-    let unlocatedInARow = 0;
+    const unlocated = { inARow: 0, ordinal: 0 };
     const schedule = await runRecordScheduler({
       db,
       ex,
@@ -1432,8 +1435,18 @@ export async function runOrchestration(
               // A record that cannot be located from its own data is dropped, not left
               // waiting for a decision. A long unbroken run of them is not bad luck: it
               // points at the source mapping or the geocoder, so stop instead.
-              unlocatedInARow = located ? 0 : unlocatedInARow + 1;
-              if (unlocatedInARow >= 25)
+              // Located records between two misses break the run even when they needed
+              // no geocoding here (a resume reuses their current location at seeding).
+              const ordinal = item.source_ordinal ?? unlocated.ordinal;
+              if (
+                located ||
+                (unlocated.inARow &&
+                  (await locatedBetween(db, ctx.runId, unlocated.ordinal, ordinal)))
+              )
+                unlocated.inARow = 0;
+              if (!located) unlocated.inARow++;
+              unlocated.ordinal = ordinal;
+              if (unlocated.inARow >= 25)
                 throw Object.assign(
                   new Error(
                     "25 records in a row could not be located; inspect the source mapping and geocoder before resuming",

@@ -92,7 +92,10 @@ export async function runRecordScheduler(options: {
   );
   let fatal: unknown,
     pressure = false,
-    revision = 0;
+    revision = 0,
+    // Changed captures are normalized before anything else runs: until then their old
+    // canonical memberships are stale, and a rebuild of any canonical holding one fails.
+    refreshing = true;
   const consecutiveRecordFailures = new Map<RecordStage, number>();
   // One source owner mutates these tasks. Start from durable state, then maintain the committed frontier locally.
   const frontier =
@@ -111,6 +114,7 @@ export async function runRecordScheduler(options: {
           (pressure ? frontier.size >= 500 : frontier.size >= 1000);
         const state = {
           version: 2,
+          refreshing,
           backpressure: pressure,
           downstream_backlog: frontier.size,
           observed_at: new Date().toISOString(),
@@ -127,7 +131,7 @@ export async function runRecordScheduler(options: {
           if (
             rank < from ||
             rank > last ||
-            (stage === "normalize" && pressure) ||
+            (refreshing ? stage !== "normalize" : stage === "normalize" && pressure) ||
             ex.stopped ||
             fatal
           )
@@ -137,7 +141,7 @@ export async function runRecordScheduler(options: {
           if (available <= 0) continue;
           const claims = await withDatabaseOperation(
             `scheduler_claim_${stage}`,
-            () => claimTasks(db, run, ex.id, stage, available),
+            () => claimTasks(db, run, ex.id, stage, available, refreshing),
           );
           for (const claim of claims) {
             launched++;
@@ -236,6 +240,10 @@ export async function runRecordScheduler(options: {
         // A completion may unlock a stage already queried in this reverse-order pass.
         // Check revision before declaring idleness, even when the last promise has gone.
         if (launched || revision !== before) continue;
+        if (refreshing) {
+          refreshing = false;
+          continue;
+        }
         if (!ex.stopped && !fatal) {
           const unfinished = await unfinishedTaskCounts(db, run, from, last);
           if (unfinished.length)

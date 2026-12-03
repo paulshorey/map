@@ -21,6 +21,8 @@ function fixture(ids: string[]) {
   );
   const snapshots: any[] = [];
   const excluded = new Set<string>();
+  /** Records whose capture changed since their active normalization. */
+  const changed = new Set<string>();
   const db = {
     query: async (sql: string, args: any[] = []) => {
       if (sql.startsWith("WITH selected")) {
@@ -31,6 +33,8 @@ function fixture(ids: string[]) {
             (t) =>
               t.stage === stage &&
               t.state === "pending" &&
+              (!sql.includes("IS DISTINCT FROM rp.active_observation_id") ||
+                changed.has(t.source_record_id)) &&
               groups
                 .get(t.source_record_id)!
                 .filter((p) => p.rank < t.rank)
@@ -102,7 +106,7 @@ function fixture(ids: string[]) {
       .get(claim.source_record_id)!
       .find((t) => t.stage === claim.stage)!.state = "succeeded";
   };
-  return { db, ex, tasks, done, snapshots, excluded };
+  return { db, ex, tasks, done, snapshots, excluded, changed };
 }
 test("ready records finish downstream while a slow normalization is still active", async () => {
   const f = fixture(["fast", "slow"]);
@@ -122,6 +126,33 @@ test("ready records finish downstream while a slow normalization is still active
   });
   assert.equal(result.partial, false);
   assert.ok(events.indexOf("fast:verify") < events.indexOf("slow:normalize"));
+  assert.ok(f.tasks.every((t) => t.state === "succeeded"));
+});
+test("changed captures are normalized before any other work, even behind a downstream backlog", async () => {
+  const ids = Array.from({ length: 1002 }, (_, i) => "r" + i);
+  const f = fixture(ids);
+  // 1,000 records are already normalized and waiting downstream: backpressure is on.
+  for (const t of f.tasks)
+    if (t.stage === "normalize" && !["r1000", "r1001"].includes(t.source_record_id))
+      t.state = "succeeded";
+  f.changed.add("r1001");
+  const events: string[] = [];
+  await runRecordScheduler({
+    ...f,
+    run: "run",
+    shadow: false,
+    concurrency: 4,
+    finiteBudget: false,
+    execute: async (c) => {
+      if (c.stage === "normalize") f.changed.delete(c.source_record_id);
+      f.done(c);
+      events.push(c.source_record_id + ":" + c.stage);
+      return { status: "succeeded" };
+    },
+  });
+  assert.equal(events[0], "r1001:normalize");
+  assert.equal(f.snapshots[0].refreshing, true);
+  assert.equal(f.snapshots.at(-1).refreshing, false);
   assert.ok(f.tasks.every((t) => t.state === "succeeded"));
 });
 test("record validation quarantines only that record; independent records finish", async () => {

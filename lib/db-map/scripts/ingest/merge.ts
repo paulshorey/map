@@ -669,7 +669,14 @@ export async function rebuildCanonicalPoi(
 
   // Record the advisory assessment, then publish every plottable candidate.
   for (const row of [...rows].sort((a, b) => a.id.localeCompare(b.id))) {
-    const assessment = await ensureLocationAssessment(client, row.id);
+    const assessment = await ensureLocationAssessment(client, row.id).catch(
+      (error) => {
+        // The failed transaction rolls back, so the error is the only record of where it was.
+        if (error?.code === "lineage_invalid")
+          error.message += ` (active member of canonical POI ${canonicalId})`;
+        throw error;
+      },
+    );
     row.active_location_assessment_id = assessment.id;
   }
 

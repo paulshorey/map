@@ -31,7 +31,11 @@ file → extract → fixed record cohort → normalize → geocode → embed →
 
 Canonical builds happen transactionally inside matching/merging and normalization refresh;
 `canonical` checks their existence. It is not a separate rebuild algorithm. Extraction finishes
-and freezes the cohort before the record scheduler starts. Independent records then progress
+and freezes the cohort before the record scheduler starts. Records whose capture changed are
+normalized first, before any other stage runs and regardless of backpressure: until then their
+old normalization and canonical membership stay active, and rebuilding a canonical that holds
+such a member fails with `lineage_invalid` (the error names the member and the canonical).
+Independent records then progress
 through their own dependencies; ready downstream work has priority. Matching runs up to three records' read-only passes and model
 calls at once; canonical writes stay one at a time. Shared Fireworks admission
 defaults to four requests in flight (`--llm-concurrency 1..16`), across normalization, matching
@@ -1179,7 +1183,8 @@ in the same transaction:
 
 `ingest:issues list --run <uuid>` shows what was dropped. Twenty-five such records in a row
 stop the run with `systemic_unlocated`: that many is a sign of a broken source mapping or
-geocoder, not of unlucky records. To bring a dropped record back, fix its capture or the
+geocoder, not of unlucky records. A located record of the run between two of them in file
+order breaks the row, including one a resume reused without geocoding it again. To bring a dropped record back, fix its capture or the
 lookup and import the file again as a new run.
 
 ## Provider runaway guard

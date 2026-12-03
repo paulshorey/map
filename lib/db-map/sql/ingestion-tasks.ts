@@ -26,11 +26,20 @@ export interface TaskClaim {
   source_record_id: string;
   research_poi_id: string;
   observation_id: string;
+  /** Position in the source file; absent on claims built outside claimTasks. */
+  source_ordinal?: number;
   stage: RecordStage;
   rank: number;
   claim_token: string;
   execution_id: string;
 }
+/**
+ * A record whose capture changed since its active normalization was written. Its old
+ * normalization and canonical membership stay active until normalize replaces them, and no
+ * canonical holding such a member can be rebuilt (see ensureLocationAssessment).
+ */
+export const REFRESH_PENDING = `EXISTS(SELECT 1 FROM research_pois rp JOIN research_poi_normalizations n ON n.id=rp.active_normalization_id
+  WHERE rp.id=i.research_poi_id AND n.observation_id IS DISTINCT FROM rp.active_observation_id)`;
 const VALID = `rp.id IS NOT NULL AND rp.retired_at IS NULL AND rp.active_observation_id=i.observation_id`;
 const READY = `n.id IS NOT NULL AND n.observation_id=i.observation_id AND rp.normalization_state IN ('active','degraded','rejected')`;
 export async function seedTasks(
@@ -99,6 +108,7 @@ export async function claimTasks(
   execution: string,
   stage: RecordStage,
   limit = 1,
+  refreshOnly = false,
 ): Promise<TaskClaim[]> {
   const token = randomUUID();
   const { rows } = await db.query(
@@ -108,14 +118,36 @@ export async function claimTasks(
       AND NOT EXISTS(SELECT 1 FROM research_ingest_tasks p WHERE p.run_id=t.run_id
         AND p.source_record_id=t.source_record_id AND p.rank<t.rank AND p.state NOT IN ('succeeded','reused','skipped'))
       AND NOT EXISTS(SELECT 1 FROM research_ingest_issues x WHERE x.run_id=t.run_id AND x.source_record_id=t.source_record_id AND x.status='excluded')
+      ${refreshOnly ? `AND ${REFRESH_PENDING}` : ""}
     ORDER BY i.source_ordinal,i.source_record_id FOR UPDATE OF t SKIP LOCKED LIMIT $5
   ), claimed AS (UPDATE research_ingest_tasks t SET state='running',execution_id=$2,claim_token=$4,started_at=clock_timestamp(),
     finished_at=NULL,updated_at=now() FROM selected s WHERE (t.run_id,t.source_record_id,t.stage)=(s.run_id,s.source_record_id,s.stage) RETURNING t.*)
-    SELECT c.run_id,c.source_record_id,c.stage,c.rank,c.execution_id,c.claim_token,i.research_poi_id,i.observation_id
+    SELECT c.run_id,c.source_record_id,c.stage,c.rank,c.execution_id,c.claim_token,i.research_poi_id,i.observation_id,i.source_ordinal
     FROM claimed c JOIN research_ingest_run_items i USING(run_id,source_record_id)`,
     [run, execution, stage, token, limit],
   );
   return rows;
+}
+/**
+ * Whether a located record of this run lies strictly between two file positions, in either
+ * order (geocode claims follow readiness, not file order). Records whose location is already
+ * current never reach the geocode stage, so they are counted here when deciding whether two
+ * unlocatable records are part of one unbroken run.
+ */
+export async function locatedBetween(
+  db: Pool,
+  run: string,
+  a: number,
+  b: number,
+): Promise<boolean> {
+  return (
+    await db.query(
+      `SELECT EXISTS(SELECT 1 FROM research_ingest_run_items i JOIN research_pois rp ON rp.id=i.research_poi_id
+      WHERE i.run_id=$1 AND i.source_ordinal>LEAST($2::int,$3::int) AND i.source_ordinal<GREATEST($2::int,$3::int)
+        AND rp.retired_at IS NULL AND rp.lat IS NOT NULL AND rp.lng IS NOT NULL) AS located`,
+      [run, a, b],
+    )
+  ).rows[0].located;
 }
 export async function fenceTask(client: PoolClient, claim: TaskClaim) {
   const { rows } = await client.query(
