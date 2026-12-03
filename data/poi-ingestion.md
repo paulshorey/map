@@ -741,6 +741,17 @@ legacy attempt records.
   evidence. A repeat run reuses the refreshed artifact in either case.
   Existing v1 runs resume on their original checkout. Switch versions under
   maintenance and use a fresh run for the v2 file version. [MusicBrainz relationship definition](https://musicbrainz.org/relationship/e2c6f697-07dc-38b1-be0b-83d740165532)
+  Extractor v3 fills the location of an event that has none of its own (no coordinates,
+  address, city, region or country) from the same dump, so a day or stage no longer drops
+  when only its festival records the venue. It takes the nearest located parent event's
+  location through `parts` relations, else the event's own `held in` area when its ISO code
+  names a country (a subdivision also supplies its name as the region), else the city,
+  region and country all its located child events share, without any child's point or
+  address. `attributes.musicbrainz_location_from` records the relation and MBIDs; the raw
+  event is unchanged. A festival and its days can sit in different shards, so extraction
+  reads all 16 shards and stops if one is missing; replacing any shard therefore needs a new
+  extractor version. Records with a location of their own keep their observation. A region
+  or country lookup publishes with the `general_location` review flag.
 - **Normalize:** deterministic facts plus evidence-validated model interpretation. Source/URL
   coordinates are authoritative; models cannot invent coordinates, contacts, or identifiers.
   Cache inputs come from immutable captured evidence, never derived projections. Keys include model, prompt/schema/examples/profile/normalizer versions.
@@ -1184,7 +1195,9 @@ in the same transaction:
 `ingest:issues list --run <uuid>` shows what was dropped. Twenty-five such records in a row
 stop the run with `systemic_unlocated`: that many is a sign of a broken source mapping or
 geocoder, not of unlucky records. A located record of the run between two of them in file
-order breaks the row, including one a resume reused without geocoding it again. To bring a dropped record back, fix its capture or the
+order breaks the row, including one a resume reused without geocoding it again. A source
+that records the location only on a related record (a MusicBrainz festival day) needs its
+extractor to carry it over; see the MusicBrainz v3 extractor above. To bring a dropped record back, fix its capture or the
 lookup and import the file again as a new run.
 
 ## Provider runaway guard

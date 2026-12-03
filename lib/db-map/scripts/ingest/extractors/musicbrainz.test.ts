@@ -9,7 +9,16 @@ import {
 } from "../orchestrator.js";
 import { resolveSourceFile } from "../source-file.js";
 import { mapGenericRecord } from "./generic.js";
-import { withVenueAddress } from "./musicbrainz.js";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  buildRelatedIndex,
+  dumpFiles,
+  withRelatedLocation,
+  type RelatedEvent,
+  withVenueAddress,
+} from "./musicbrainz.js";
 
 const address = "1 Victoria Street, Hamilton, New Zealand 3204";
 const heldAt = {
@@ -34,17 +43,33 @@ const event = {
 const sourceFile =
   "data/poi/music-festivals/apis/musicbrainz_festivals_01_of_16.json";
 
-test("registered MusicBrainz v2 preserves identity and raw evidence from the saved capture", async () => {
+// Saved shard 1 events: a festival day whose festival has a point, and an event held in Dorset.
+const bloodstockDay2 = "7a5a115b-676a-4be9-b370-f8dd3b1219d9";
+const bloodstock2009 = "8fc7ff1b-165e-4788-b087-45943102fb15";
+const dorsetEvent = "ade74290-c722-4555-ba0f-7b7cb7ed003b";
+
+test("registered MusicBrainz v3 preserves identity and raw evidence from the saved capture", async () => {
   const source = await resolveSourceFile(sourceFile, "music_festival");
-  assert.equal(source.extractorVersion, "2");
-  const eventRecord = async (records: ReturnType<typeof recordsFor>) => {
-    for await (const record of records) {
-      if (record.source_record_id === event.mbid) return record;
-    }
-    assert.fail("Hamilton event is missing from the saved shard");
+  assert.equal(source.extractorVersion, "3");
+  const collect = async (records: ReturnType<typeof recordsFor>) => {
+    const wanted = new Map<string, import("../types.js").RawRecord>();
+    for await (const record of records)
+      if (
+        [event.mbid, bloodstockDay2, dorsetEvent].includes(
+          record.source_record_id,
+        )
+      )
+        wanted.set(record.source_record_id, record);
+    return wanted;
   };
-  const previous = await eventRecord(genericRecordsFor(source));
-  const current = await eventRecord(recordsFor(source));
+  const before = await collect(genericRecordsFor(source));
+  const after = await collect(recordsFor(source));
+  const previous = before.get(event.mbid);
+  const current = after.get(event.mbid);
+  assert.ok(
+    previous && current,
+    "Hamilton event is missing from the saved shard",
+  );
   assert.equal(previous.address, undefined);
   assert.equal(previous.attributes?.musicbrainz_venue_mbid, undefined);
   assert.equal(current.source_record_id, previous.source_record_id);
@@ -52,7 +77,25 @@ test("registered MusicBrainz v2 preserves identity and raw evidence from the sav
   assert.equal(current.address, address);
   assert.equal(current.attributes?.musicbrainz_venue_mbid, heldAt.place.id);
   assert.equal(current.attributes?.musicbrainz_venue_name, heldAt.place.name);
+  assert.equal(current.attributes?.musicbrainz_location_from, undefined);
   assert.deepEqual(current.raw, previous.raw);
+
+  const day = after.get(bloodstockDay2)!;
+  assert.equal(before.get(bloodstockDay2)!.lat, undefined);
+  assert.deepEqual(
+    { lat: day.lat, lng: day.lng, city: day.city },
+    { lat: 52.732, lng: -1.696, city: "Walton-on-Trent" },
+  );
+  assert.deepEqual(day.attributes?.musicbrainz_location_from, {
+    relation: "parent",
+    mbids: [bloodstock2009],
+  });
+  const dorset = after.get(dorsetEvent)!;
+  assert.deepEqual(
+    { region: dorset.region, country: dorset.country_code, lat: dorset.lat },
+    { region: "Dorset", country: "GB", lat: undefined },
+  );
+  assert.deepEqual(dorset.raw, before.get(dorsetEvent)!.raw);
 });
 
 test("a saved v1 run fails before writes when resumed from the v2 checkout", async () => {
@@ -380,4 +423,218 @@ test("linked venue corroborates a central district with the enclosing city and c
     ),
     "venue_house_number_mismatch",
   );
+});
+
+const parts = (id: string, direction: "forward" | "backward") => ({
+  "target-type": "event",
+  "type-id": "65742183-b25c-469e-b094-ff6739e6699c",
+  direction,
+  event: { id, name: id },
+});
+const heldIn = (area: Record<string, unknown>) => ({
+  "target-type": "area",
+  "type-id": "542f8484-8bc7-3ce5-a022-747850b2b928",
+  direction: "backward",
+  area: { id: "area-" + String(area.name), ...area },
+});
+const mb = (mbid: string, fields: Record<string, unknown> = {}) =>
+  mapGenericRecord(
+    { mbid, name: mbid, relations: [], ...fields },
+    { sourceSlug: "musicbrainz" },
+  )!;
+
+async function dump(...shards: Record<string, unknown>[][]) {
+  const dir = await mkdtemp(join(tmpdir(), "musicbrainz-dump-"));
+  const files: string[] = [];
+  for (const [i, rows] of shards.entries()) {
+    const file = join(
+      dir,
+      `musicbrainz_festivals_0${i + 1}_of_0${shards.length}.json`,
+    );
+    await writeFile(file, JSON.stringify(rows));
+    files.push(file);
+  }
+  return { dir, files };
+}
+
+test("an event without a location takes its nearest located parent's, across shards", async () => {
+  const festival = {
+    mbid: "fest",
+    name: "Fest 2009",
+    lat: 52.7,
+    lng: -1.7,
+    city: "Walton",
+    country: "United Kingdom",
+    relations: [parts("day2", "forward")],
+  };
+  const day = {
+    mbid: "day2",
+    name: "Fest 2009, Day 2",
+    relations: [parts("fest", "backward"), parts("stage", "forward")],
+  };
+  const stage = {
+    mbid: "stage",
+    name: "Fest 2009, Day 2: Main Stage",
+    relations: [parts("day2", "backward")],
+  };
+  const { dir, files } = await dump([stage], [day, festival]);
+  try {
+    assert.deepEqual(await dumpFiles(files[0]!), files);
+    const index = await buildRelatedIndex(files);
+    const located = withRelatedLocation(mb("stage", stage), index);
+    assert.deepEqual(
+      [
+        located.lat,
+        located.lng,
+        located.city,
+        located.attributes?.country_name,
+      ],
+      [52.7, -1.7, "Walton", "United Kingdom"],
+    );
+    assert.deepEqual(located.attributes?.musicbrainz_location_from, {
+      relation: "parent",
+      mbids: ["fest"],
+    });
+    assert.deepEqual(located.raw, mb("stage", stage).raw);
+    // A record with any location of its own is left alone, and so is its own country.
+    const own = mb("stage", { ...stage, country: "Ireland" });
+    assert.equal(withRelatedLocation(own, index), own);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+test("a missing shard stops extraction instead of silently losing related locations", async () => {
+  const { dir, files } = await dump([], []);
+  try {
+    await rm(files[1]!);
+    await assert.rejects(
+      dumpFiles(files[0]!),
+      /dump is incomplete: 1 of 02 shards/,
+    );
+    assert.deepEqual(await dumpFiles(join(dir, "single.json")), [
+      join(dir, "single.json"),
+    ]);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+test("an own area supplies a country, and a subdivision its name as region", () => {
+  const index = new Map();
+  const dorset = withRelatedLocation(
+    mb("a", {
+      relations: [
+        heldIn({
+          name: "Dorset",
+          type: "Subdivision",
+          "iso-3166-2-codes": ["GB-DOR"],
+        }),
+      ],
+    }),
+    index,
+  );
+  assert.deepEqual(
+    [dorset.region, dorset.country_code, dorset.city, dorset.lat],
+    ["Dorset", "GB", undefined, undefined],
+  );
+  assert.deepEqual(dorset.attributes?.musicbrainz_location_from, {
+    relation: "area",
+    mbids: ["area-Dorset"],
+  });
+  const country = withRelatedLocation(
+    mb("b", {
+      relations: [
+        heldIn({ name: "Japan", type: "Country", "iso-3166-1-codes": ["JP"] }),
+      ],
+    }),
+    index,
+  );
+  assert.deepEqual([country.region, country.country_code], [undefined, "JP"]);
+  // A county without an ISO code names no country: "Adams County" exists in a dozen states.
+  const county = mb("c", {
+    relations: [heldIn({ name: "Adams County", type: "County" })],
+  });
+  assert.equal(withRelatedLocation(county, index), county);
+});
+
+test("a festival takes only the locality its located days share, never one day's point", () => {
+  const day = (
+    id: string,
+    city: string,
+    lat: number,
+  ): [string, RelatedEvent] => [
+    id,
+    {
+      parents: ["sxsw"],
+      children: [],
+      location: { city, country_name: "United States", lat, lng: -97.7 },
+    },
+  ];
+  const sxsw = mb("sxsw", {
+    relations: ["d1", "d2", "d3"].map((id) => parts(id, "forward")),
+  });
+  const agreed = withRelatedLocation(
+    sxsw,
+    new Map([
+      day("d1", "Austin", 30.26),
+      day("d2", "Austin", 30.27),
+      ["d3", { parents: ["sxsw"], children: [], location: null }] as [
+        string,
+        RelatedEvent,
+      ],
+    ]),
+  );
+  assert.deepEqual(
+    [agreed.city, agreed.attributes?.country_name, agreed.lat, agreed.address],
+    ["Austin", "United States", undefined, undefined],
+  );
+  assert.deepEqual(agreed.attributes?.musicbrainz_location_from, {
+    relation: "children",
+    mbids: ["d1", "d2"],
+  });
+  const split = new Map([
+    day("d1", "Austin", 30.26),
+    day("d2", "Dallas", 32.8),
+  ]);
+  assert.equal(withRelatedLocation(sxsw, split), sxsw);
+});
+
+test("ambiguous or circular parent links give no location", () => {
+  const located: RelatedEvent = {
+    parents: [],
+    children: [],
+    location: { city: "Roskilde" },
+  };
+  const twoParents = mb("x", {
+    relations: [parts("p1", "backward"), parts("p2", "backward")],
+  });
+  assert.equal(
+    withRelatedLocation(
+      twoParents,
+      new Map([
+        ["p1", located],
+        ["p2", located],
+      ]),
+    ),
+    twoParents,
+  );
+  const loop = mb("x", { relations: [parts("p1", "backward")] });
+  const cycle = new Map<string, RelatedEvent>([
+    ["p1", { parents: ["p2"], children: [], location: null }],
+    ["p2", { parents: ["p1"], children: [], location: null }],
+  ]);
+  assert.equal(withRelatedLocation(loop, cycle), loop);
+  // A parent missing from the dump ends the search; an area can still answer.
+  const orphan = mb("y", {
+    relations: [
+      parts("gone", "backward"),
+      heldIn({
+        name: "Bavaria",
+        type: "Subdivision",
+        "iso-3166-2-codes": ["DE-BY"],
+      }),
+    ],
+  });
+  assert.equal(withRelatedLocation(orphan, new Map()).region, "Bavaria");
 });
