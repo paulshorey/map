@@ -14,7 +14,8 @@
     "./sql/*": "./sql/*.ts",
     "./ingestion/*": "./lib/ingestion/*.ts",
     "./ingest/status": "./scripts/ingest/status.ts",
-    "./ingest/import-queue": "./scripts/ingest/import-queue.ts"
+    "./ingest/import-queue": "./scripts/ingest/import-queue.ts",
+    "./ingest/interruption": "./scripts/ingest/interruption.ts"
   },
   "scripts": {
     "app:contract:check": "node scripts/generate-app-contract.mjs --check",

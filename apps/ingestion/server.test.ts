@@ -157,10 +157,10 @@ test("the monitor returns a bounded queue window around the current entry with f
 
 test("run history validates recorded states, bounded pages and opaque run IDs", () => {
   const id = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb";
-  assert.deepEqual(historyParams(new URLSearchParams()), { limit: 10, status: null, before: null });
+  assert.deepEqual(historyParams(new URLSearchParams()), { view: "history", limit: 10, status: null, before: null });
   assert.deepEqual(historyParams(new URLSearchParams({ limit: "50", status: "waiting_budget", before: id })),
-    { limit: 50, status: "waiting_budget", before: id });
-  for (const query of ["limit=0", "limit=51", "limit=1.5", "status=finished", "before=invalid", "before="]) {
+    { view: "history", limit: 50, status: "waiting_budget", before: id });
+  for (const query of ["limit=0", "limit=51", "limit=1.5", "status=finished", "view=unknown", "before=invalid", "before="]) {
     assert.equal(historyParams(new URLSearchParams(query)), null, query);
   }
 });
