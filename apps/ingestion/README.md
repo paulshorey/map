@@ -128,5 +128,30 @@ again to verify exit.
 | --- | --- | --- |
 | 1 | How many workers are active, what are they doing, and what is queued? | Implemented a worker summary above the monitor with its observation time, queue backlog and a shortcut to the selected run. |
 | 2 | Which run failed or paused, and what happened on its last execution? | Implemented a cross-source history API, status filters, paging and a run drawer with execution IDs, reasons, timestamps and a copyable diagnostic command. |
-| 3 | Which failed or paused runs still require action after retries? | Next, connect queue, supervisor and run receipts to show ownership, later recovery and the applicable recovery command. Validate against a recovered run, a quota wait and a terminal failure. |
+| 3 | Which failed or paused runs still require action after retries? | Implemented the Unresolved and Recovered views, linked verification, quota ownership, and pinned queue/supervisor commands. |
 | 4 | Which actions should an operator be able to take here? | Decide whether to add scoped resume or queue editing after the recovery view can identify the owner and explain the exact effect. |
+
+### Triage a stopped run
+
+**Unresolved runs** opens by default. Inspect the stage and error in the run drawer.
+Expand **Recovery evidence** for the last scanned file version, matching local
+queue and supervisor receipts, and pinned commands. A queue waiting on the daily
+quota appears as an automatic wait only while its lock and current entry agree.
+A stopped queue may offer a copyable terminal resume command after diagnosis.
+The dashboard also identifies a changed extractor, changed file, or missing capture
+before suggesting queue recovery.
+
+**Recovered runs** links to the verification receipt. A verified resume has the
+same run ID and an earlier unsuccessful execution. A separate verification must
+postdate the stop, use the same file version, category and pipeline versions, and
+cover the requested scope. A whole-file request needs an unrestricted verified
+run with complete extraction evidence. A single-record request needs that
+record in the verified cohort. A bounded frozen cohort can also be covered by
+matching every record and observation. Verification describes the run's work
+at that time. Check the inventory for present-day file coverage.
+
+Use `GET /api/runs?view=unresolved` or `view=recovered`. Status filters and
+keyset pagination apply after classification. Omitting `view` returns ordinary
+history. Intentional stage checkpoints, completed shadow runs and cancellations
+remain in **All run history**. Local journal gaps leave the database results
+available and disable queue resume guidance when ownership cannot be verified.

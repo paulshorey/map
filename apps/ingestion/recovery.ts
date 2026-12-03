@@ -1,0 +1,151 @@
+import { primaryRoot } from "@lib/db-map/sql/ingestion-overview";
+import {
+  readOverviewJournals,
+  readQueueLocks,
+} from "@lib/db-map/sql/ingestion-overview-evidence";
+import type { getDb } from "@lib/db-map/db/postgres";
+
+// Planned checkpoints and completed shadow runs are normal diagnostic outcomes.
+function stoppedUnexpectedly(alias: "r" | "e") {
+  return `(${alias}.status IN ('failed','partial','interrupted','waiting_budget')
+    OR (${alias}.status='paused' AND COALESCE(${alias}.stop_reason,'') !~ '^(stop_after_|shadow_complete$)'))`;
+}
+
+export const recoveryJoins = `
+  LEFT JOIN research_ingest_inventory scan ON scan.logical_path=f.logical_path
+  LEFT JOIN LATERAL (
+    SELECT e.id, e.stop_reason, e.status FROM research_ingest_executions e
+    WHERE e.run_id=r.id AND ${stoppedUnexpectedly("e")}
+      AND e.finished_at IS NOT NULL AND e.id <> last.id AND e.finished_at <= last.started_at
+    ORDER BY e.finished_at DESC, e.id DESC LIMIT 1
+  ) prior ON r.status IN ('running','succeeded')
+  LEFT JOIN LATERAL (
+    SELECT n.id, n.verified_at FROM research_ingest_runs n
+    WHERE ${stoppedUnexpectedly("r")} AND r.managed AND n.id <> r.id
+      AND n.managed AND n.status='succeeded' AND n.mode <> 'shadow'
+      AND n.source_file_version_id=r.source_file_version_id AND n.category_slug=r.category_slug
+      AND n.pipeline_versions=r.pipeline_versions
+      AND n.verified_at > greatest(r.created_at,r.heartbeat_at,r.stopped_at,r.completed_at,last.finished_at)
+      AND n.counters->>'scope_frozen'='true'
+      AND EXISTS (SELECT 1 FROM research_ingest_run_items ni WHERE ni.run_id=n.id)
+      AND CASE
+        WHEN r.options->>'record' IS NOT NULL THEN EXISTS (
+          SELECT 1 FROM research_ingest_run_items ni WHERE ni.run_id=n.id
+          AND ni.source_record_id=r.options->>'record')
+        WHEN n.options->>'record' IS NULL AND n.options->>'limit' IS NULL
+          AND COALESCE(n.options->>'retryFailed','false')='false'
+          AND v.status='complete' AND v.completed_at <= n.verified_at THEN true
+        WHEN (r.options->>'limit' IS NOT NULL OR r.options->>'retryFailed'='true')
+          AND r.counters->>'scope_frozen'='true' THEN
+          EXISTS (SELECT 1 FROM research_ingest_run_items ri WHERE ri.run_id=r.id)
+          AND NOT EXISTS (
+            SELECT 1 FROM research_ingest_run_items ri WHERE ri.run_id=r.id AND NOT EXISTS (
+              SELECT 1 FROM research_ingest_run_items ni WHERE ni.run_id=n.id
+                AND ni.source_record_id=ri.source_record_id AND ni.observation_id=ri.observation_id))
+        ELSE false END
+    ORDER BY n.verified_at DESC, n.id DESC LIMIT 1
+  ) replacement ON true`;
+
+export const unresolvedFilter = `((${stoppedUnexpectedly("r")} AND replacement.id IS NULL)
+  OR (r.status='running' AND prior.id IS NOT NULL))`;
+export const recoveredFilter = `(replacement.id IS NOT NULL OR
+  (r.managed AND r.status='succeeded' AND r.verified_at IS NOT NULL AND prior.id IS NOT NULL))`;
+
+export const recoveryFields = `, CASE
+    WHEN scan.id IS NULL OR scan.scan_error IS NOT NULL THEN 'unknown'
+    WHEN scan.missing_at IS NOT NULL THEN 'missing'
+    WHEN scan.file_sha256 <> v.file_sha256 THEN 'file_changed'
+    WHEN scan.extractor_version <> v.extractor_version THEN 'extractor_changed'
+    WHEN scan.file_sha256=v.file_sha256 AND scan.extractor_version=v.extractor_version
+      AND scan.category_slug=r.category_slug AND scan.source_slug=s.slug THEN 'matches_scan'
+    ELSE 'unknown' END AS source_version_state,
+  scan.disposition, last.id AS execution_id, prior.id AS prior_execution_id,
+  prior.status AS prior_status, prior.stop_reason AS prior_stop_reason,
+  COALESCE(replacement.id, CASE WHEN prior.id IS NOT NULL AND r.status='succeeded' THEN r.id END) AS verified_run_id,
+  COALESCE(replacement.verified_at, r.verified_at) AS verified_at`;
+
+export async function readOwners(db: ReturnType<typeof getDb>) {
+  const [local, locks] = await Promise.all([
+    Promise.resolve()
+      .then(() => readOverviewJournals(primaryRoot()))
+      .catch(() => null),
+    db
+      .connect()
+      .then(async (client) => {
+        try {
+          return await readQueueLocks(client);
+        } finally {
+          client.release();
+        }
+      })
+      .catch(() => null),
+  ]);
+  return { local, locks };
+}
+
+type Evidence = Awaited<ReturnType<typeof readOwners>>;
+type Incident = {
+  id: string;
+  execution_id?: string | null;
+  source_version_state?: string;
+  disposition?: string;
+  status: string;
+  stop_reason: string | null;
+};
+export function ownerFor(row: Incident, { local, locks }: Evidence) {
+  const job = local?.journals.find(
+    (j) =>
+      j.run_id === row.id &&
+      j.execution_id === row.execution_id &&
+      row.execution_id,
+  );
+  // A run may have older queue entries. Prefer the lock holder, then newest journal.
+  const queues = local?.queues ?? [];
+  const matches = (q: (typeof queues)[number]) =>
+    q.entries.some(
+      (e) => e.run_id === row.id || (job && e.jobs.includes(job.id)),
+    );
+  const q =
+    queues.find((q) => q.id === locks?.holder && matches(q)) ??
+    queues.find(matches);
+  const entry = q?.entries.find(
+    (e) => e.run_id === row.id || (job && e.jobs.includes(job.id)),
+  );
+  const waiting =
+    row.status === "waiting_budget" &&
+    row.stop_reason === "provider_daily_quota" &&
+    locks?.held &&
+    locks.holder === q?.id &&
+    q?.status === "waiting" &&
+    q.current !== null &&
+    q.entries[q.current] === entry &&
+    entry?.run_id === row.id &&
+    entry?.status === "waiting_quota";
+  const resumableQueue =
+    row.status !== "running" &&
+    row.status !== "succeeded" &&
+    row.source_version_state === "matches_scan" &&
+    row.disposition === "import" &&
+    q &&
+    q === queues[0] &&
+    !local?.errors.length &&
+    locks?.held === false &&
+    q.current !== null &&
+    q.entries[q.current] === entry &&
+    entry?.run_id === row.id &&
+    ["stopped", "needs_attention"].includes(q.status) &&
+    ["stopped", "needs_attention"].includes(entry.status) &&
+    !queues.some((other) =>
+      ["queued", "running", "waiting"].includes(other.status),
+    );
+  return {
+    queue_resume_after_diagnosis: resumableQueue ? q.id : null,
+    queue_id: q?.id ?? null,
+    queue_status: q?.status ?? null,
+    entry_status: entry?.status ?? null,
+    job_id: job?.id ?? null,
+    job_outcome: job?.result?.outcome ?? null,
+    automatic_quota_wait: Boolean(waiting),
+    resumes_at: waiting ? (entry?.resets_at ?? null) : null,
+  };
+}

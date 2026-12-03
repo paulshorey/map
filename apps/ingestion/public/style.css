@@ -931,3 +931,6 @@ dialog::backdrop {
   display: block;
   overflow-wrap: anywhere;
 }
+#run-rows details { margin-top: .5rem; }
+#run-rows code { overflow-wrap: anywhere; white-space: normal; }
+#run-rows td > strong { display: block; }

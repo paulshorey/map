@@ -267,7 +267,7 @@ export function createDashboard(port: number) {
       if (req.method === "GET" && url.pathname === "/api/runs") {
         const page = historyParams(url.searchParams);
         if (!page) {
-          json(400, { error: "Expected a recorded run status, UUID cursor and limit from 1 to 50" });
+          json(400, { error: "Expected history, unresolved or recovered view, a valid recorded status, UUID cursor and limit from 1 to 50" });
           return;
         }
         try {

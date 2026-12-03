@@ -19,7 +19,7 @@
       ><button class="nav" id="attention-nav">
         ◉ &nbsp; Needs attention <span id="attention-count">—</span>
       </button>
-      <a class="nav" href="#run-history">Run history</a>
+      <a class="nav" href="#run-history">Unresolved runs &amp; history</a>
       <div class="workspace-label categories-label">CATEGORIES</div>
       <div id="category-nav"></div>
       <div class="sidebar-bottom">
@@ -64,7 +64,10 @@
       </section>
       <section id="run-history" class="inventory-panel" aria-labelledby="history-heading">
         <div class="panel-top">
-          <div><h2 id="history-heading">Run history</h2><p>Newest created first. Check the worker summary to confirm live activity.</p></div>
+          <div><h2 id="history-heading">Run recovery</h2><p id="recovery-caption">Stops awaiting verification, including quota waits and retries.</p></div>
+          <label>View
+            <select id="run-view"><option value="unresolved">Unresolved runs</option><option value="recovered">Recovered runs</option><option value="history">All run history</option></select>
+          </label>
           <label>Recorded status
             <select id="run-status">
               <option value="">All statuses</option>

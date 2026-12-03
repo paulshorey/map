@@ -218,11 +218,47 @@ function renderWorkers(o) {
 
 let historyCursors = [null], historyNext = null, historyEpoch = 0;
 
+function recoveryEvidence(r) {
+  if (!r.owner) return "";
+  const o = r.owner;
+  const verified = r.verified_run_id;
+  let assessment = verified
+    ? (verified === r.id ? "Verified on resume" : "Covered by a later verified run")
+    : r.status === "running" ? "Retry recorded · check worker liveness"
+    : o.automatic_quota_wait ? "Queue waiting for quota"
+    : r.status === "waiting_budget" && r.stop_reason === "provider_daily_quota" ? "Quota stop · check queue ownership"
+    : ({ extractor_changed: "Extractor changed · review current capture", file_changed: "File changed · review current capture", missing: "Capture missing at last scan" })[r.source_version_state]
+      || "Needs investigation";
+  if (o.automatic_quota_wait && o.resumes_at) assessment += " · reset " + date(o.resumes_at);
+  const queueCommand = o.queue_id ? "pnpm --filter @lib/db-map ingest:import-queue status --queue " + o.queue_id : null;
+  const jobCommand = o.job_id ? "pnpm --filter @lib/db-map ingest:supervise status --job " + o.job_id : null;
+  const resume = !verified && o.queue_resume_after_diagnosis
+    ? "pnpm --filter @lib/db-map ingest:import-queue resume --queue " + o.queue_resume_after_diagnosis : null;
+  return `<strong>${esc(assessment)}</strong>
+    ${verified && verified !== r.id ? `<button class="small-button" data-inspect="${esc(verified)}">Inspect verifying run</button>` : ""}
+    ${r.prior_execution_id ? `<span class="subtext">Earlier execution: ${esc(label(r.prior_status))} · ${esc(label(r.prior_stop_reason))}</span>` : ""}
+    <details><summary>Recovery evidence</summary>
+      <p>Source at last scan: ${esc(label(r.source_version_state))} · ${esc(label(r.disposition))}</p>
+      ${verified ? `<p>Verified ${date(r.verified_at)} · <code>${esc(verified)}</code></p>` : ""}
+      <p>${o.queue_id ? `Queue <code>${esc(o.queue_id)}</code> · recorded ${esc(label(o.queue_status))} · entry ${esc(label(o.entry_status))}` : "No matching local queue receipt."}</p>
+      ${o.job_id ? `<p>Supervisor job <code>${esc(o.job_id)}</code>${o.job_outcome ? " · " + esc(label(o.job_outcome)) : ""}</p>` : ""}
+      ${[queueCommand, jobCommand].filter(Boolean).map(cmd => `<p><code>${esc(cmd)}</code> <button class="small-button" data-copy="${esc(cmd)}">Copy status command</button></p>`).join("")}
+      ${resume ? `<p>After diagnosing and fixing the stop, this command resumes the queue and continues its remaining files.</p><code>${esc(resume)}</code> <button class="small-button" data-copy="${esc(resume)}">Copy queue resume command</button>` : ""}
+    </details>`;
+}
+
 async function loadHistory() {
   const epoch = ++historyEpoch;
   const before = historyCursors.at(-1);
+  const mode = $("run-view").value;
   const status = $("run-status").value;
+  $("recovery-caption").textContent = {
+    unresolved: "Stops awaiting verification, including quota waits and retries. Planned checkpoints stay in run history.",
+    recovered: "Previous stops with a verified resume or a later run covering the same work.",
+    history: "All recorded outcomes, newest created first. Check the worker summary to confirm live activity.",
+  }[mode];
   const params = new URLSearchParams();
+  params.set("view", mode);
   if (status) params.set("status", status);
   if (before) params.set("before", before);
   $("history-message").textContent = "Loading runs…";
@@ -235,13 +271,14 @@ async function loadHistory() {
     historyNext = page.next_before;
     $("run-rows").innerHTML = page.runs.map((r) => `<tr>
       <td><strong>${esc(r.source)}</strong><span class="subtext">${esc(r.logical_path)}</span></td>
-      <td>${badge(r.status)}${r.managed ? "" : '<span class="subtext">Legacy run</span>'}</td>
+      <td>${badge(r.status)}${recoveryEvidence(r)}${r.managed ? "" : '<span class="subtext">Legacy run</span>'}</td>
       <td>${esc(label(r.current_stage))}<span class="subtext">${esc(r.stop_reason ? label(r.stop_reason) : "—")}</span></td>
       <td>${date(r.created_at)}${r.last_execution_started_at ? `<span class="subtext">${r.last_execution_finished_at ? `Last execution finished ${date(r.last_execution_finished_at)}` : `Last execution started ${date(r.last_execution_started_at)}`}</span>` : ""}</td>
       <td><button class="small-button" data-inspect="${esc(r.id)}">Inspect</button></td>
     </tr>`).join("");
     $("history-message").textContent = page.runs.length
       ? `Page ${historyCursors.length} · ${page.runs.length} runs` : "No tracked runs match this selection.";
+    if (page.local_evidence_incomplete) $("history-message").textContent += " · Some queue or supervisor evidence is unavailable.";
   } catch (e) {
     if (epoch === historyEpoch) $("history-message").textContent = e.message;
   } finally {
@@ -252,6 +289,7 @@ async function loadHistory() {
   }
 }
 
+$("run-view").onchange = () => { historyCursors = [null]; $("run-status").value = ""; void loadHistory(); };
 $("run-status").onchange = () => { historyCursors = [null]; void loadHistory(); };
 $("history-older").onclick = () => { if (historyNext) { historyCursors.push(historyNext); void loadHistory(); } };
 $("history-newer").onclick = () => { if (historyCursors.length > 1) { historyCursors.pop(); void loadHistory(); } };
@@ -489,9 +527,12 @@ async function openRun(id, quiet = false) {
         [...d.attemptProblems, ...d.recentAttempts].map((a) => [a.id, a]),
       ).values(),
     ];
+    const failedAttempt = r.status === "failed" && d.attemptProblems.find(a =>
+      a.execution_id === d.executions[0]?.id && a.status === "failed");
     const inspectCommand = `pnpm --filter @lib/db-map ingest:status --run ${id} --json`;
     container.innerHTML = `<p><strong>${esc(r.source)}</strong> · ${esc(r.logical_path)}</p>
     <p>${badge(r.status)} · ${esc(label(r.current_stage))}${r.fatal_error ? ` · ${esc(r.fatal_error)}` : ""}</p>
+    ${failedAttempt ? `<p><strong>Failed record attempt in latest execution</strong> · ${esc(label(failedAttempt.stage))} · <code>${esc(failedAttempt.source_record_id || failedAttempt.target_key)}</code></p>` : ""}
     <p><code>${esc(inspectCommand)}</code> <button class="small-button" data-copy="${esc(inspectCommand)}">Copy diagnostic command</button></p>
     <button class="small-button" data-run="${esc(id)}">Refresh attempt evidence</button><p class="muted-note">Snapshot: ${date(r.inspected_at)}</p><p><code>${esc(id)}</code></p><p class="muted-note">${esc(r.stop_reason || r.status)} · ${r.managed ? number(d.scopeRecords) + " records in scope" : "Legacy scope unavailable"} · ${r.verified_at ? "Verified " + date(r.verified_at) : "No verification recorded"}</p>
     ${r.managed && r.status === "running" ? `<button class="small-button" data-pause="${esc(r.id)}" ${r.stop_requested ? "disabled" : ""}>${r.stop_requested ? "Pause already requested" : "Request graceful pause"}</button>` : ""}
