@@ -76,9 +76,11 @@ WITH compatible_proof_versions AS (
         AND bi.embedding_id IS NOT DISTINCT FROM rp.active_embedding_id
         AND bi.geocode_id IS NOT DISTINCT FROM rp.active_geocode_id)) AS linked,
     cp.status AS publication_status,
-    (COALESCE(rv.verified_at,vi.verified_at) IS NOT NULL AND n.activated_at<=COALESCE(rv.verified_at,vi.verified_at)
-      AND (NOT rp.is_poi OR (em.activated_at<=COALESCE(rv.verified_at,vi.verified_at) AND b.activated_at<=COALESCE(rv.verified_at,vi.verified_at)
-        AND (g.id IS NULL OR g.activated_at<=COALESCE(rv.verified_at,vi.verified_at))))) AS verified
+    /* The later of the record's own proof and its run's whole-scope verification: a sibling's
+       rebuild can re-activate an identical build after the record's verify task, before the run's. */
+    (GREATEST(rv.verified_at,vi.verified_at) IS NOT NULL AND n.activated_at<=GREATEST(rv.verified_at,vi.verified_at)
+      AND (NOT rp.is_poi OR (em.activated_at<=GREATEST(rv.verified_at,vi.verified_at) AND b.activated_at<=GREATEST(rv.verified_at,vi.verified_at)
+        AND (g.id IS NULL OR g.activated_at<=GREATEST(rv.verified_at,vi.verified_at))))) AS verified
   FROM records a LEFT JOIN research_pois rp ON rp.id=a.research_poi_id
   LEFT JOIN research_poi_normalizations n ON n.id=rp.active_normalization_id
   LEFT JOIN research_poi_geocodes g ON g.id=rp.active_geocode_id AND g.normalization_id=n.id
