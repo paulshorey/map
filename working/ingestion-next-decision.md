@@ -4,7 +4,7 @@ The goal is to help someone find a place worth visiting by category, location an
 
 ## Next work order for development
 
-**MusicBrainz shard 1 is recovered and verified. Merge the fixes below, then hand the queue to RIDB.** Run `030ce4b1-1f33-4142-8960-fb106d7cb2db` ended `succeeded / requested_scope_verified` at 03:57 UTC on December 3 (9:57 p.m. Central, December 2). The [private dashboard](../apps/ingestion/README.md#triage-a-stopped-run) exposes the run, its verifier, and queue ownership. Read-only HERDS, Critical Stages and BGCI reviews can proceed in parallel.
+**MusicBrainz shard 1 and RIDB campgrounds are imported and verified on development. Merge the query fix, then choose the next file.** RIDB finished at 11:52 UTC on December 3, and shard 1 was re-imported on extractor v3 by 12:43 UTC; both files read `complete` in inventory. The [private dashboard](../apps/ingestion/README.md#triage-a-stopped-run) exposes runs, verifiers and queue ownership. Read-only HERDS, Critical Stages and BGCI reviews can proceed in parallel.
 
 ### 1. What stopped the shard, and what the recovery showed
 
@@ -13,39 +13,41 @@ The goal is to help someone find a place worth visiting by category, location an
 - [x] **Second stop: `systemic_unlocated`.** The first full continuation (job `84b1ab78-8a4e-4d86-8e25-a262b752b3a6`) matched the failed record into Hamilton, then stopped after 25 unlocatable records in a row. The drops follow the owner policy: none of the dropped records had ever been a canonical member, and 109 of the final 123 have neither a place nor an area relation in the capture. The guard fired because records with a current location are reused at seeding and never reach its counter, so on a resume the unlocatable remainder looked consecutive.
 - [x] **Verified.** Job `f488c584-adfd-4078-ad2a-eea1d8b15549` (execution `5ca6a8aa-5cee-4725-8e30-332a74ee39ba`) finished the run. The receipt covers 1,877 `ready` records and 123 `unlocated_dropped` exclusions, all on their pinned observations. The 1,877 live records are linked into 431 published canonicals. All 50 formerly stale records are located and linked. Hamilton has seven active members.
 
-### 2. Fixes merged; the queue moved on to RIDB
+### 2. RIDB campgrounds
 
-- [x] [PR #121](https://github.com/paulshorey/map/pull/121) merged at 04:20 UTC on December 3. It makes the scheduler normalize changed captures first, makes the unlocated guard count located records between misses in either order, and counts a record as verified by the later of its own and its run's verification. Shard 1 then read `complete` (2,000 of 2,000).
-- [x] Queue `98786f50-83ea-4e28-827d-7e9a1c516b12` resumed at 04:23 UTC, recorded shard 1 as `skipped_complete` and started RIDB run `3bc52447-5c0c-427c-bc52-6a52a8cffaf6`. Expect it to wait on the daily geocoding quota.
+- [x] [PR #121](https://github.com/paulshorey/map/pull/121) merged at 04:20 UTC on December 3. It makes the scheduler normalize changed captures first, makes the unlocated guard count located records between misses in either order, and counts a record as verified by the later of its own and its run's verification.
+- [x] Queue `98786f50-83ea-4e28-827d-7e9a1c516b12` recorded MusicBrainz shard 1 as `skipped_complete` and started RIDB run `3bc52447-5c0c-427c-bc52-6a52a8cffaf6` at 04:27 UTC.
+- [x] **Stop at 09:27 UTC: SQLSTATE 53100**, "could not resize shared memory segment … No space left on device", with 3,748 records verified. Two concurrent matches ran the description prefetch in `merge.ts`, which scanned every research row in a parallel hash join and exhausted the database server's `/dev/shm`. The server stayed up and the same query succeeded afterwards. The file and pinned cohort were unchanged, so supervisor job `2603907b-6e4c-4544-81c4-124c4878611f` resumed the same run at about 11:05 UTC with `PGOPTIONS='-c max_parallel_workers_per_gather=0'` for its connections only. It finished `succeeded / requested_scope_verified` at 11:52 UTC with 78 model requests (about $0.07).
+- [x] **Reconciled.** Inventory reads `complete`: 5,979 rows, 5,979 distinct facility IDs, all verified on their pinned observations.
+  - 4,581 records are published as 4,409 POIs (172 merged into another POI). 4,368 use RIDB's own point; 125 were geocoded to a point, 16 to a city and 72 to a country.
+  - 1,398 were classified non-POI: the 1,389 rows that are not campground-type, plus nine campground-type rows that are area-wide listings (for example "Mi Wok Ranger District Campgrounds" and "Upper Current District Backcountry Campsites").
+  - No record was dropped as unlocatable or quarantined. The file has 219 campground rows without coordinates.
+  - On `dev.festival.earth`, Cove Creek (`10054711`) publishes at 734 Cove Creek Road, Quitman, from a precise address lookup. Moore (`236553`) publishes at the country fallback, flagged `general_location` and `missing_address`. 4,182 campgrounds are in the continental US viewport, 86 of them flagged `general_location`.
+- [ ] **Decide on country-level campground points.** The 72 country-precision campgrounds all sit on one point near the centre of the United States. This follows the accepted fallback policy, but the points are not useful on a map. The alternative is to drop country-only results for campgrounds.
+- [ ] **Merge [PR #123](https://github.com/paulshorey/map/pull/123)**, which makes the description prefetch find members by index. It returns the same rows with index scans and no parallel plan, and its tests and CI pass. It is held on a one-line runbook correction from its review that has not been committed. Until it merges, start imports with `PGOPTIONS='-c max_parallel_workers_per_gather=0'`.
 - [ ] Known gaps, none observed, listed under "Not covered" in PR #121: a changed record that normalizes as a non-POI or is quarantined, a snapshot retirement during extraction finalization, or `--from` past normalize can leave a stale sibling, and a sibling's rebuild then fails with `lineage_invalid` naming both IDs.
 
 ### 3. Verify discoverability on map-dev
 
-- [x] Hamilton (`dev.festival.earth`, December 3): Hamtown Smakdown appears under Music Festival in the Hamilton viewport with MusicBrainz attribution, a precise primary point at 9 Ward Lane and a second venue point at the Meteor Theatre, and no review flags. Development lists 4,334 published music festivals. Two findings, not yet acted on:
+- [x] Hamilton (`dev.festival.earth`, December 3): Hamtown Smakdown appears under Music Festival in the Hamilton viewport with MusicBrainz attribution, a precise primary point at 9 Ward Lane and a second venue point at the Meteor Theatre, and no review flags. Two findings, not yet acted on:
   - **Date filtering ignores past editions.** The canonical stores four occurrences (2016, 2017 and two in June 2018), but the map's `from`/`to` filter reads only the canonical row's representative dates, so the festival is returned for June 2018 and not for 2016 or 2017. `canonical_poi_occurrences` is not read by the map query. This is a map query change.
   - **One festival, two venues.** The canonical merges seven records across three editions. Its displayed address is The Meteor (1 Victoria Street) while its primary point is geocoded from Zeal (9 Ward Lane).
-- [ ] Reconcile RIDB's 5,979 raw facilities and 4,590 campground-type candidates with distinct source IDs, exclusions, verified items and published canonicals. Check category and viewport search and the detail responses for Cove Creek's street-address point and Moore's country fallback. Confirm precision flags and RIDB provenance through the [map API](../apps/map/src/app/api/pois/route.ts).
-- **Ready to choose the next file when** MusicBrainz and RIDB have terminal receipts and current whole-file coverage. Save representative map query results, published category counts and any source-ID discrepancies. Production promotion remains an operator decision after testing.
+- [x] RIDB: see section 2.
+- **Choose the next file** now that both have terminal receipts and current whole-file coverage. Production promotion remains an operator decision after testing.
 
-### 4. Recover MusicBrainz events that only their festival locates, before shard 2
+### 4. MusicBrainz events located from related events
 
-Shard 1 dropped 123 of 2,000 events as unlocatable. 48 have no place, area or related event in the capture, and MusicBrainz itself has none today. Most of the rest are festival days and stages whose venue is recorded only on the festival, or on its days. Across all 16 shards, 5,079 of 30,276 events have no location of their own.
+Shard 1 had dropped 123 of 2,000 events as unlocatable. 48 have no place, area or related event in the capture, and MusicBrainz itself has none today. Most of the rest were festival days and stages whose venue is recorded only on the festival, or on its days. Across all 16 shards, 5,079 of 30,276 events have no location of their own.
 
-- [x] Decisions on December 3: carry a location over from related events in the dump; accept region-level points for festivals, published with the `general_location` review flag as RIDB's country fallback is; leave events with no location anywhere in the dump dropped, for other festival sources to supply.
-- [ ] Merge the extractor v3 PR from branch `claude/musicbrainz-related-locations` once RIDB reaches a stopping point: its queue finished or stopped, and no worker running. It fills an event's missing location from its nearest located parent event, else its own ISO-coded area, else the locality its located child events share, reading all 16 shards because a festival and its days can sit in different ones. Across the dump that locates 2,266 more events: 1,586 at a festival's point, 540 at a city, 120 at a region and 20 at a country. In shard 1 it changes 54 records: 53 that were dropped, and "Cheyenne Frontier Days 2016, Day 2", which development now places in Niverville, Manitoba, and v3 places in Cheyenne.
-- [ ] After merging, refresh the inventory, try 1–5 changed records, then import shard 1 again as a new run. The 1,946 unchanged records reuse their checkpoints; the 54 changed ones re-normalize, about 54 model requests. The run also re-activates last run's dropped records, and those still without a location drop again from cached geocoder misses, with no provider calls.
-
-  ```sh
-  pnpm --silent --filter @lib/db-map ingest:inventory --refresh
-  pnpm --silent --filter @lib/db-map ingest:supervise smoke --timeout-seconds 60 -- \
-    data/poi/music-festivals/apis/musicbrainz_festivals_01_of_16.json --category music_festival \
-    --record 7a5a115b-676a-4be9-b370-f8dd3b1219d9 --max-llm-requests 2 --max-cost-usd 0.10
-  pnpm --silent --filter @lib/db-map ingest:import-queue start -- \
-    data/poi/music-festivals/apis/musicbrainz_festivals_01_of_16.json=music_festival
-  ```
-
-  The smoke record is "Bloodstock Open Air 2009, Day 2", which should publish at its festival's point (52.732, -1.696) with `attributes.musicbrainz_location_from` naming the parent. Check whether a record-pinned smoke extracts only that record before relying on it.
-- [ ] Then check the Dorset event (`ade74290-c722-4555-ba0f-7b7cb7ed003b`) publishes at a Dorset region point flagged `general_location`, and that Cheyenne Frontier Days 2016, Day 2 moves to Cheyenne.
+- [x] Decisions on December 3: carry a location over from related events in the dump; accept region-level points for festivals, published with the `general_location` review flag; leave events with no location anywhere in the dump dropped, for other festival sources to supply.
+- [x] [PR #122](https://github.com/paulshorey/map/pull/122) merged as `6802f51`: extractor v3 fills an event's missing location from its nearest located parent event, else its own ISO-coded area, else the locality its located child events share, reading all 16 shards. Across the dump it locates 2,266 more events. Its review counted 30 of the 1,586 parent-point events under a festival with several venues, which may take another venue's point; no rule was added for those.
+- [x] **One-record smoke:** run `6c82cbc6-775c-4d46-b31a-1453f3b46fa7` extracted only "Bloodstock Open Air 2009, Day 2", which published at its festival's point (52.732, -1.696), recorded the parent in `attributes.musicbrainz_location_from`, and merged into the published "Bloodstock Open Air" POI, for one model request.
+- [x] **Shard 1 re-import:** queue `0d750bf8-db3a-4277-9204-7e2e23924c9a`, run `50e6a5d3-fba4-4148-91dd-9dd0bae75e4d`, finished `succeeded / requested_scope_verified` at 12:43 UTC. Inventory reads `complete` on extractor 3: 2,000 verified, 1,930 published, 70 excluded.
+  - 53 observations were rewritten and 1,947 reused; the smoke had already rewritten Bloodstock, making the expected 54. Normalization used 53 model requests (about $0.12).
+  - All 54 records with an inherited location are published: 45 from a parent (35 at a point, 10 at a city), 6 at the city their days share, and 3 at a region from their own area.
+  - Unlocated drops fell from 123 to 70.
+  - On `dev.festival.earth`, Alice's Wicked Tea Party publishes at a Dorset region point, and Cheyenne Frontier Days 2016, Day 2 moved from Niverville, Manitoba to Cheyenne, Wyoming. Both are flagged `general_location` and `missing_address`.
+- [ ] Shards 2–16 extract on v3 when imported. Across all 16 shards 2,266 events (7%) gain a location from related events, unevenly: shard 1 had 54 (3%).
 - [ ] The refresh-ordering regression cases live in `refresh-ordering.integration.test.ts` and `inventory-verification.integration.test.ts`, run with `pnpm --filter @lib/db-map test:integration` against the [isolated test database](../lib/db-map/AGENTS.md#tests).
 
 ### 5. Close the other review decisions
@@ -55,7 +57,7 @@ Shard 1 dropped 123 of 2,000 events as unlocatable. 48 have no place, area or re
 | HERDS | Compare the 15 differing record–observation pairs in each of three 43-item frozen cohorts with their later verifiers. Deduplicate the review across runs. Record revised, intentionally removed and unexplained items, and keep exact-verification rules. |
 | Critical Stages | Apply the [existing historical-row review](critical-stages-repair.md) to the 241 rows. Keep the old run pinned and use a new run for eligible rows on the current extractor. |
 | BGCI | Review the five remaining retired records below as preparation for the garden release. |
-| Next file | After shard 1 and RIDB, compare published places, location quality, duplicates, failures and provider use. Prefer shard 2 if the festival results justify it and the refresh ordering is covered. Otherwise measure one ready-to-verify file before expanding. |
+| Next file | Shard 1 and RIDB are complete. Compare published places, location quality, duplicates, failures and provider use. Shard 2 is ready on extractor v3 with the refresh ordering covered; merge PR #123 first, or start it with parallel query off. |
 | Dashboard | After a real recovery, add canonical and member identifiers to the run drawer if operators needed private logs to locate them. Consider a browser resume action once the drawer distinguishes failure, pause, quota wait and a verified file ready for queue advancement. |
 
 ## Development baseline on December 1, 2026
