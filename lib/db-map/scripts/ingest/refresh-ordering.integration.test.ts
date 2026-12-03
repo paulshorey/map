@@ -236,6 +236,7 @@ test(
           missC = await member("No place C", false);
         const { run } = await startRun([missA, located, missB, missC]);
         assert.equal(await locatedBetween(db, run, 0, 2), true);
+        assert.equal(await locatedBetween(db, run, 2, 0), true, "claims can arrive out of file order");
         assert.equal(await locatedBetween(db, run, 2, 3), false);
         await client.query("UPDATE research_pois SET retired_at=now() WHERE id=$1", [located.id]);
         assert.equal(await locatedBetween(db, run, 0, 2), false, "a retired record is not a located one");

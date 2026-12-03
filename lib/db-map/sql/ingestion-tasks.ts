@@ -129,22 +129,23 @@ export async function claimTasks(
   return rows;
 }
 /**
- * Whether a located record of this run lies strictly between two file positions. Records
- * whose location is already current never reach the geocode stage, so they are counted here
- * when deciding whether two unlocatable records are part of one unbroken run.
+ * Whether a located record of this run lies strictly between two file positions, in either
+ * order (geocode claims follow readiness, not file order). Records whose location is already
+ * current never reach the geocode stage, so they are counted here when deciding whether two
+ * unlocatable records are part of one unbroken run.
  */
 export async function locatedBetween(
   db: Pool,
   run: string,
-  after: number,
-  before: number,
+  a: number,
+  b: number,
 ): Promise<boolean> {
   return (
     await db.query(
       `SELECT EXISTS(SELECT 1 FROM research_ingest_run_items i JOIN research_pois rp ON rp.id=i.research_poi_id
-      WHERE i.run_id=$1 AND i.source_ordinal>$2 AND i.source_ordinal<$3
+      WHERE i.run_id=$1 AND i.source_ordinal>LEAST($2::int,$3::int) AND i.source_ordinal<GREATEST($2::int,$3::int)
         AND rp.retired_at IS NULL AND rp.lat IS NOT NULL AND rp.lng IS NOT NULL) AS located`,
-      [run, after, before],
+      [run, a, b],
     )
   ).rows[0].located;
 }
