@@ -229,12 +229,17 @@ function recoveryEvidence(r) {
     : o.automatic_quota_wait ? "Queue waiting for quota"
     : r.status === "waiting_budget" && r.stop_reason === "provider_daily_quota" ? "Quota stop · check queue ownership"
     : ({ extractor_changed: "Extractor changed · review current capture", file_changed: "File changed · review current capture", missing: "Capture missing at last scan" })[r.source_version_state]
-      || "No equivalent verification recorded";
+      || (o.operator_paused ? "Paused on request" : "No equivalent verification recorded");
   if (o.automatic_quota_wait && o.resumes_at) assessment += " · reset " + date(o.resumes_at);
   const queueCommand = o.queue_id ? "pnpm --filter @lib/db-map ingest:import-queue status --queue " + o.queue_id : null;
   const jobCommand = o.job_id ? "pnpm --filter @lib/db-map ingest:supervise status --job " + o.job_id : null;
   const resume = o.queue_resume_id
     ? "pnpm --filter @lib/db-map ingest:import-queue resume --queue " + o.queue_resume_id : null;
+  const resumeHint = verified
+    ? "Continue this queue after the inventory shows complete coverage for this file."
+    : o.operator_paused
+      ? "Confirm the worker has exited and maintenance is off before continuing from the saved checkpoints."
+      : "Confirm the quota reset and check the current worker evidence before resuming the stopped queue.";
   return `<strong>${esc(assessment)}</strong>
     ${verified && verified !== r.id ? `<button class="small-button" data-inspect="${esc(verified)}">Inspect verifying run</button>` : ""}
     ${r.prior_execution_id ? `<span class="subtext">Earlier execution: ${esc(label(r.prior_status))} · ${esc(label(r.prior_stop_reason))}</span>` : ""}
@@ -245,7 +250,7 @@ function recoveryEvidence(r) {
       ${o.job_id ? `<p>Supervisor job <code>${esc(o.job_id)}</code>${o.job_outcome ? " · " + esc(label(o.job_outcome)) : ""}</p>` : ""}
       ${[queueCommand, jobCommand].filter(Boolean).map(cmd => `<p><code>${esc(cmd)}</code> <button class="small-button" data-copy="${esc(cmd)}">Copy status command</button></p>`).join("")}
       ${o.queue_needs_review ? `<p>Review the pinned run and resolve its stop before returning to this queue. Check file coverage in the inventory.</p>` : ""}
-      ${resume ? `<p>${verified ? "Confirm current file coverage in the inventory before continuing the queue." : "Confirm the quota reset and check the current worker evidence before resuming the stopped queue."}</p><code>${esc(resume)}</code> <button class="small-button" data-copy="${esc(resume)}">Copy queue resume command</button>` : ""}
+      ${resume ? `<p>${resumeHint}</p><code>${esc(resume)}</code> <button class="small-button" data-copy="${esc(resume)}">Copy queue resume command</button>` : ""}
     </details>`;
 }
 

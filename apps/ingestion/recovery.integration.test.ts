@@ -98,6 +98,8 @@ test("classify before paging and verify source version, time and cohort before c
   await item(onlyRetries, "found", 10);
   const fullFrozen = await run(6, "failed", {});
   await item(fullFrozen, "found", 11);
+  const fullUnfrozen = await run(6, "failed", {}, "stage_error", null, false);
+  const consolidate = await run(6, "failed", { consolidate: true }, "stage_error", null, false);
   const fullReplacement = await run(6, "succeeded", {}, "requested_scope_verified", "2026-01-10");
   await item(fullReplacement, "found", 10);
   await db.query("INSERT INTO research_ingest_attempts VALUES($1,'extract','file','reused','2026-01-06')", [fullReplacement]);
@@ -151,12 +153,15 @@ test("classify before paging and verify source version, time and cohort before c
       otherVersion,
       restricted,
       fullFrozen,
+      consolidate,
       noWholeFileProof,
       staleFirst,
       activeRetry,
     ].sort(),
   );
-  assert.deepEqual(await collect("recovered"), [hit, bounded, retry, resumed].sort());
+  assert.deepEqual(await collect("recovered"), [hit, bounded, retry, resumed, fullUnfrozen].sort());
+  await db.query("INSERT INTO research_ingest_attempts VALUES($1,'consolidate','global','succeeded','2026-01-07')", [fullReplacement]);
+  assert.ok((await collect("recovered")).includes(consolidate));
   const triage = await listRuns(db, { view: "unresolved", status: null, limit: 50, before: null });
   assert.equal(triage?.runs.find((r) => r.id === staleFirst)?.stale_heartbeat, true);
   assert.equal(triage?.runs.find((r) => r.id === activeRetry)?.stale_heartbeat, false);

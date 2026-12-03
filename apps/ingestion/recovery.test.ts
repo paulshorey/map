@@ -97,8 +97,15 @@ test("recovery commands require the current stopped queue, matching capture and 
   const verified = { ...failed, status: "succeeded", verified_run_id: failed.id };
   assert.equal(ownerFor(verified, evidence).queue_resume_id, stopped.id);
   assert.equal(ownerFor(verified, evidence).queue_needs_review, false);
+  const paused = { ...incident, status: "paused", stop_reason: "operator_stop" };
+  assert.equal(ownerFor(paused, evidence).queue_resume_id, stopped.id);
+  assert.equal(ownerFor(paused, evidence).queue_needs_review, false);
+  assert.equal(ownerFor(paused, evidence).operator_paused, true);
   const interrupted = { ...stopped, status: "stopped", entries: [{ ...stopped.entries[0]!, status: "pending" }] } satisfies QueueState;
   const interruptedEvidence = { ...evidence, local: { ...local, queues: [interrupted] } };
   assert.equal(ownerFor(failed, interruptedEvidence).queue_resume_id, null);
+  const recordedRunning = { ...incident, status: "running", stop_reason: null };
+  assert.equal(ownerFor(recordedRunning, interruptedEvidence).queue_resume_id, null);
+  assert.equal(ownerFor(recordedRunning, interruptedEvidence).queue_needs_review, false);
   assert.equal(ownerFor(verified, interruptedEvidence).queue_resume_id, interrupted.id);
 });

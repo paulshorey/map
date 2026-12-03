@@ -4,6 +4,7 @@ import {
   readQueueLocks,
 } from "@lib/db-map/sql/ingestion-overview-evidence";
 import type { getDb } from "@lib/db-map/db/postgres";
+import { isInterruptionStopReason } from "@lib/db-map/ingest/interruption";
 
 // Planned checkpoints and completed shadow runs are normal diagnostic outcomes.
 function stoppedUnexpectedly(alias: "r" | "e") {
@@ -28,6 +29,10 @@ export const recoveryJoins = `
       AND n.verified_at > greatest(r.created_at,r.heartbeat_at,r.stopped_at,r.completed_at,last.finished_at)
       AND n.counters->>'scope_frozen'='true'
       AND EXISTS (SELECT 1 FROM research_ingest_run_items ni WHERE ni.run_id=n.id)
+      AND (r.options->>'consolidate' IS DISTINCT FROM 'true' OR EXISTS (
+        SELECT 1 FROM research_ingest_attempts a WHERE a.run_id IN (r.id,n.id)
+          AND a.stage='consolidate' AND a.target_key='global' AND a.status='succeeded'
+          AND a.finished_at <= n.verified_at))
       AND (r.counters->>'scope_frozen' IS DISTINCT FROM 'true' OR NOT EXISTS (
         SELECT 1 FROM research_ingest_run_items ri WHERE ri.run_id=r.id AND NOT EXISTS (
           SELECT 1 FROM research_ingest_run_items ni WHERE ni.run_id=n.id
@@ -148,13 +153,15 @@ export function ownerFor(row: Incident, { local, locks }: Evidence) {
     !queues.some((other) =>
       ["queued", "running", "waiting"].includes(other.status),
     );
-  const continuationRecorded = row.verified_run_id ||
+  const operatorPaused = row.status === "paused" && isInterruptionStopReason(row.stop_reason);
+  const continuationRecorded = Boolean(row.verified_run_id) || operatorPaused ||
     (row.status === "waiting_budget" && row.stop_reason === "provider_daily_quota");
   return {
     // The queue worker refuses a failed pinned run before launching it. Once
     // verification is recorded, the operator checks current inventory coverage.
     queue_resume_id: stoppedQueue && continuationRecorded ? q.id : null,
     queue_needs_review: Boolean(stoppedQueue && !continuationRecorded && row.status !== "running"),
+    operator_paused: operatorPaused,
     queue_id: q?.id ?? null,
     queue_status: q?.status ?? null,
     entry_status: entry?.status ?? null,

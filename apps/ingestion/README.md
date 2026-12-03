@@ -137,9 +137,9 @@ again to verify exit.
 Expand **Recovery evidence** for the last scanned file version, matching local
 queue and supervisor receipts, and pinned commands. A queue waiting on the daily
 quota appears as an automatic wait only while its lock and current entry agree.
-A stopped queue can offer a terminal command after verification is recorded or
-when its pinned run is waiting for the daily quota. A failed run must be
-diagnosed first. The dashboard identifies a changed extractor, changed file,
+A stopped queue can offer a terminal command for a deliberate operator pause,
+a daily quota stop, or a verified recovery once current file coverage is complete.
+A failed run must be diagnosed first. The dashboard identifies a changed extractor, changed file,
 or missing capture. A stale heartbeat calls for checking current worker evidence.
 Missing equivalent verification means the dashboard has no matching receipt.
 Use the run drawer and inventory to decide whether more work is needed.
@@ -151,7 +151,8 @@ cover the requested scope. A whole-file request needs an unrestricted verified
 run with a successful extraction or extraction-reuse receipt. A single-record
 request stopped before freezing its scope needs that record in the verified
 cohort. If a stop has a frozen cohort, the later run must verify every pinned
-record and observation. Verification describes the run's work
+record and observation. A run that requested global consolidation also needs a
+receipt for that work. Verification describes the run's work
 at that time. Check the inventory for present-day file coverage.
 
 Use `GET /api/runs?view=unresolved` or `view=recovered`. Status filters and
