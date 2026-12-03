@@ -255,7 +255,8 @@ const FESTIVAL_SOURCES: SourceDefinition[] = [
       {
         pattern: "data/poi/music-festivals/apis/musicbrainz_festivals_*.json",
         category: "music_festival",
-        extractorVersion: "2",
+        // v3 reads all 16 shards to fill an event's missing location from related events.
+        extractorVersion: "3",
       },
     ],
     normalizationProfile: "event",

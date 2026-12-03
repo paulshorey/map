@@ -13,31 +13,40 @@ The goal is to help someone find a place worth visiting by category, location an
 - [x] **Second stop: `systemic_unlocated`.** The first full continuation (job `84b1ab78-8a4e-4d86-8e25-a262b752b3a6`) matched the failed record into Hamilton, then stopped after 25 unlocatable records in a row. The drops follow the owner policy: none of the dropped records had ever been a canonical member, and 109 of the final 123 have neither a place nor an area relation in the capture. The guard fired because records with a current location are reused at seeding and never reach its counter, so on a resume the unlocatable remainder looked consecutive.
 - [x] **Verified.** Job `f488c584-adfd-4078-ad2a-eea1d8b15549` (execution `5ca6a8aa-5cee-4725-8e30-332a74ee39ba`) finished the run. The receipt covers 1,877 `ready` records and 123 `unlocated_dropped` exclusions, all on their pinned observations. The 1,877 live records are linked into 431 published canonicals. All 50 formerly stale records are located and linked. Hamilton has seven active members.
 
-### 2. Merge the fixes, then advance the queue
+### 2. Fixes merged; the queue moved on to RIDB
 
-- [ ] Merge the fix PR from branch `claude/refresh-ordering`. It changes worker-visible code, so merge and fast-forward the primary checkout while no worker is running.
-  - The scheduler normalizes records whose capture changed before any other stage, regardless of backpressure. The lineage error names the member and the canonical.
-  - The unlocated guard counts a located record between two misses in file order as breaking the row.
-  - The inventory counts a record as verified by the later of its own verify task and its run's whole-scope verification. Without this, shard 1 reads `ready_to_verify` (1,988 of 2,000): twelve records sit in canonicals whose identical build a sibling re-activated after their verify task. With it, the shard reads `complete` and no other file's counts change.
-- [ ] Confirm inventory shows shard 1 `complete`, then resume the saved queue. It records shard 1 as `skipped_complete` and starts RIDB. RIDB geocodes most of its 4,590 campground candidates, so expect the daily quota wait.
-
-  ```sh
-  pnpm --silent --filter @lib/db-map ingest:inventory --json --file data/poi/music-festivals/apis/musicbrainz_festivals_01_of_16.json
-  pnpm --silent --filter @lib/db-map ingest:import-queue resume --queue 98786f50-83ea-4e28-827d-7e9a1c516b12
-  ```
-
-- [ ] Known gap, not yet observed: a changed record that normalizes as a non-POI rebuilds its canonical inside normalize. If a sibling in that canonical is still stale, the same `lineage_invalid` stops the run and a resume retries the same record first. The error now names both IDs.
+- [x] [PR #121](https://github.com/paulshorey/map/pull/121) merged at 04:20 UTC on December 3. It makes the scheduler normalize changed captures first, makes the unlocated guard count located records between misses in either order, and counts a record as verified by the later of its own and its run's verification. Shard 1 then read `complete` (2,000 of 2,000).
+- [x] Queue `98786f50-83ea-4e28-827d-7e9a1c516b12` resumed at 04:23 UTC, recorded shard 1 as `skipped_complete` and started RIDB run `3bc52447-5c0c-427c-bc52-6a52a8cffaf6`. Expect it to wait on the daily geocoding quota.
+- [ ] Known gaps, none observed, listed under "Not covered" in PR #121: a changed record that normalizes as a non-POI or is quarantined, a snapshot retirement during extraction finalization, or `--from` past normalize can leave a stale sibling, and a sibling's rebuild then fails with `lineage_invalid` naming both IDs.
 
 ### 3. Verify discoverability on map-dev
 
-- [ ] Check Hamilton's known venue point and city alternative in the music-festival category, the failed record's resulting canonical or documented exclusion, and date filtering on a dated example.
+- [x] Hamilton (`dev.festival.earth`, December 3): Hamtown Smakdown appears under Music Festival in the Hamilton viewport with MusicBrainz attribution, a precise primary point at 9 Ward Lane and a second venue point at the Meteor Theatre, and no review flags. Development lists 4,334 published music festivals. Two findings, not yet acted on:
+  - **Date filtering ignores past editions.** The canonical stores four occurrences (2016, 2017 and two in June 2018), but the map's `from`/`to` filter reads only the canonical row's representative dates, so the festival is returned for June 2018 and not for 2016 or 2017. `canonical_poi_occurrences` is not read by the map query. This is a map query change.
+  - **One festival, two venues.** The canonical merges seven records across three editions. Its displayed address is The Meteor (1 Victoria Street) while its primary point is geocoded from Zeal (9 Ward Lane).
 - [ ] Reconcile RIDB's 5,979 raw facilities and 4,590 campground-type candidates with distinct source IDs, exclusions, verified items and published canonicals. Check category and viewport search and the detail responses for Cove Creek's street-address point and Moore's country fallback. Confirm precision flags and RIDB provenance through the [map API](../apps/map/src/app/api/pois/route.ts).
 - **Ready to choose the next file when** MusicBrainz and RIDB have terminal receipts and current whole-file coverage. Save representative map query results, published category counts and any source-ID discrepancies. Production promotion remains an operator decision after testing.
 
-### 4. Before importing festival shard 2
+### 4. Recover MusicBrainz events that only their festival locates, before shard 2
 
-- [ ] Review the 14 dropped records that carry a place relation (10) or an area relation (4) without usable coordinates or an address (for example an event held in the subdivision Dorset). List them with `ingest:issues list --run 030ce4b1-1f33-4142-8960-fb106d7cb2db --json`. Decide whether a region-level point is acceptable for festivals, as the country-level fallback is for RIDB.
-- [ ] The regression cases live in `refresh-ordering.integration.test.ts` and `inventory-verification.integration.test.ts`, run with `pnpm --filter @lib/db-map test:integration` against the [isolated test database](../lib/db-map/AGENTS.md#tests).
+Shard 1 dropped 123 of 2,000 events as unlocatable. 48 have no place, area or related event in the capture, and MusicBrainz itself has none today. Most of the rest are festival days and stages whose venue is recorded only on the festival, or on its days. Across all 16 shards, 5,079 of 30,276 events have no location of their own.
+
+- [x] Decisions on December 3: carry a location over from related events in the dump; accept region-level points for festivals, published with the `general_location` review flag as RIDB's country fallback is; leave events with no location anywhere in the dump dropped, for other festival sources to supply.
+- [ ] Merge the extractor v3 PR from branch `claude/musicbrainz-related-locations` once RIDB reaches a stopping point: its queue finished or stopped, and no worker running. It fills an event's missing location from its nearest located parent event, else its own ISO-coded area, else the locality its located child events share, reading all 16 shards because a festival and its days can sit in different ones. Across the dump that locates 2,266 more events: 1,586 at a festival's point, 540 at a city, 120 at a region and 20 at a country. In shard 1 it changes 54 records: 53 that were dropped, and "Cheyenne Frontier Days 2016, Day 2", which development now places in Niverville, Manitoba, and v3 places in Cheyenne.
+- [ ] After merging, refresh the inventory, try 1–5 changed records, then import shard 1 again as a new run. The 1,946 unchanged records reuse their checkpoints; the 54 changed ones re-normalize, about 54 model requests. The run also re-activates last run's dropped records, and those still without a location drop again from cached geocoder misses, with no provider calls.
+
+  ```sh
+  pnpm --silent --filter @lib/db-map ingest:inventory --refresh
+  pnpm --silent --filter @lib/db-map ingest:supervise smoke --timeout-seconds 60 -- \
+    data/poi/music-festivals/apis/musicbrainz_festivals_01_of_16.json --category music_festival \
+    --record 7a5a115b-676a-4be9-b370-f8dd3b1219d9 --max-llm-requests 2 --max-cost-usd 0.10
+  pnpm --silent --filter @lib/db-map ingest:import-queue start -- \
+    data/poi/music-festivals/apis/musicbrainz_festivals_01_of_16.json=music_festival
+  ```
+
+  The smoke record is "Bloodstock Open Air 2009, Day 2", which should publish at its festival's point (52.732, -1.696) with `attributes.musicbrainz_location_from` naming the parent. Check whether a record-pinned smoke extracts only that record before relying on it.
+- [ ] Then check the Dorset event (`ade74290-c722-4555-ba0f-7b7cb7ed003b`) publishes at a Dorset region point flagged `general_location`, and that Cheyenne Frontier Days 2016, Day 2 moves to Cheyenne.
+- [ ] The refresh-ordering regression cases live in `refresh-ordering.integration.test.ts` and `inventory-verification.integration.test.ts`, run with `pnpm --filter @lib/db-map test:integration` against the [isolated test database](../lib/db-map/AGENTS.md#tests).
 
 ### 5. Close the other review decisions
 
