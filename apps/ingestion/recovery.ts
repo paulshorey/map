@@ -24,30 +24,40 @@ export const recoveryJoins = `
     WHERE ${stoppedUnexpectedly("r")} AND r.managed AND n.id <> r.id
       AND n.managed AND n.status='succeeded' AND n.mode <> 'shadow'
       AND n.source_file_version_id=r.source_file_version_id AND n.category_slug=r.category_slug
-      AND n.pipeline_versions=r.pipeline_versions
+      AND COALESCE(n.counters->'verification'->'pipeline_versions',n.pipeline_versions)=r.pipeline_versions
       AND n.verified_at > greatest(r.created_at,r.heartbeat_at,r.stopped_at,r.completed_at,last.finished_at)
       AND n.counters->>'scope_frozen'='true'
       AND EXISTS (SELECT 1 FROM research_ingest_run_items ni WHERE ni.run_id=n.id)
+      AND (r.counters->>'scope_frozen' IS DISTINCT FROM 'true' OR NOT EXISTS (
+        SELECT 1 FROM research_ingest_run_items ri WHERE ri.run_id=r.id AND NOT EXISTS (
+          SELECT 1 FROM research_ingest_run_items ni WHERE ni.run_id=n.id
+            AND ni.source_record_id=ri.source_record_id AND ni.observation_id=ri.observation_id)))
       AND CASE
-        WHEN r.options->>'record' IS NOT NULL THEN EXISTS (
+        WHEN r.options->>'record' IS NOT NULL AND r.counters->>'scope_frozen' IS DISTINCT FROM 'true' THEN EXISTS (
           SELECT 1 FROM research_ingest_run_items ni WHERE ni.run_id=n.id
           AND ni.source_record_id=r.options->>'record')
-        WHEN n.options->>'record' IS NULL AND n.options->>'limit' IS NULL
-          AND COALESCE(n.options->>'retryFailed','false')='false'
-          AND v.status='complete' AND v.completed_at <= n.verified_at THEN true
-        WHEN (r.options->>'limit' IS NOT NULL OR r.options->>'retryFailed'='true')
-          AND r.counters->>'scope_frozen'='true' THEN
+        WHEN r.options->>'record' IS NOT NULL OR r.options->>'limit' IS NOT NULL
+          OR r.options->>'retryFailed'='true' THEN
+          r.counters->>'scope_frozen'='true' AND
           EXISTS (SELECT 1 FROM research_ingest_run_items ri WHERE ri.run_id=r.id)
-          AND NOT EXISTS (
-            SELECT 1 FROM research_ingest_run_items ri WHERE ri.run_id=r.id AND NOT EXISTS (
-              SELECT 1 FROM research_ingest_run_items ni WHERE ni.run_id=n.id
-                AND ni.source_record_id=ri.source_record_id AND ni.observation_id=ri.observation_id))
-        ELSE false END
+        ELSE n.options->>'record' IS NULL AND n.options->>'limit' IS NULL
+          AND COALESCE(n.options->>'retryFailed','false')='false'
+          -- A successful file extract, or documented reuse of one, remains evidence
+          -- even if a later extraction changes the shared file-version status.
+          AND EXISTS (SELECT 1 FROM research_ingest_attempts a WHERE a.run_id=n.id
+            AND a.stage='extract' AND a.target_key='file' AND a.status IN ('succeeded','reused')
+            AND a.finished_at <= n.verified_at)
+      END
     ORDER BY n.verified_at DESC, n.id DESC LIMIT 1
   ) replacement ON true`;
 
+// Use the run monitor's two-minute threshold. Heartbeat age is a prompt to check
+// the current worker evidence; it cannot establish that its locks were released.
+const staleHeartbeat = `(r.status='running' AND
+  COALESCE(last.heartbeat_at,r.heartbeat_at,last.started_at,r.created_at) <= now() - interval '2 minutes')`;
+
 export const unresolvedFilter = `((${stoppedUnexpectedly("r")} AND replacement.id IS NULL)
-  OR (r.status='running' AND prior.id IS NOT NULL))`;
+  OR (r.status='running' AND prior.id IS NOT NULL) OR ${staleHeartbeat})`;
 export const recoveredFilter = `(replacement.id IS NOT NULL OR
   (r.managed AND r.status='succeeded' AND r.verified_at IS NOT NULL AND prior.id IS NOT NULL))`;
 
@@ -59,7 +69,8 @@ export const recoveryFields = `, CASE
     WHEN scan.file_sha256=v.file_sha256 AND scan.extractor_version=v.extractor_version
       AND scan.category_slug=r.category_slug AND scan.source_slug=s.slug THEN 'matches_scan'
     ELSE 'unknown' END AS source_version_state,
-  scan.disposition, last.id AS execution_id, prior.id AS prior_execution_id,
+  scan.disposition, ${staleHeartbeat} AS stale_heartbeat,
+  last.id AS execution_id, prior.id AS prior_execution_id,
   prior.status AS prior_status, prior.stop_reason AS prior_stop_reason,
   COALESCE(replacement.id, CASE WHEN prior.id IS NOT NULL AND r.status='succeeded' THEN r.id END) AS verified_run_id,
   COALESCE(replacement.verified_at, r.verified_at) AS verified_at`;
@@ -91,6 +102,7 @@ type Incident = {
   disposition?: string;
   status: string;
   stop_reason: string | null;
+  verified_run_id?: string | null;
 };
 export function ownerFor(row: Incident, { local, locks }: Evidence) {
   const job = local?.journals.find(
@@ -108,7 +120,8 @@ export function ownerFor(row: Incident, { local, locks }: Evidence) {
   const q =
     queues.find((q) => q.id === locks?.holder && matches(q)) ??
     queues.find(matches);
-  const entry = q?.entries.find(
+  const currentEntry = q && q.current !== null ? q.entries[q.current] : undefined;
+  const entry = currentEntry?.run_id === row.id ? currentEntry : q?.entries.find(
     (e) => e.run_id === row.id || (job && e.jobs.includes(job.id)),
   );
   const waiting =
@@ -117,29 +130,31 @@ export function ownerFor(row: Incident, { local, locks }: Evidence) {
     locks?.held &&
     locks.holder === q?.id &&
     q?.status === "waiting" &&
-    q.current !== null &&
-    q.entries[q.current] === entry &&
+    currentEntry === entry &&
     entry?.run_id === row.id &&
     entry?.status === "waiting_quota";
-  const resumableQueue =
-    row.status !== "running" &&
-    row.status !== "succeeded" &&
+  const stoppedQueue =
     row.source_version_state === "matches_scan" &&
     row.disposition === "import" &&
     q &&
     q === queues[0] &&
     !local?.errors.length &&
     locks?.held === false &&
-    q.current !== null &&
-    q.entries[q.current] === entry &&
+    currentEntry === entry &&
     entry?.run_id === row.id &&
     ["stopped", "needs_attention"].includes(q.status) &&
-    ["stopped", "needs_attention"].includes(entry.status) &&
+    (["stopped", "needs_attention"].includes(entry.status) ||
+      (q.status === "stopped" && entry.status === "pending")) &&
     !queues.some((other) =>
       ["queued", "running", "waiting"].includes(other.status),
     );
+  const continuationRecorded = row.verified_run_id ||
+    (row.status === "waiting_budget" && row.stop_reason === "provider_daily_quota");
   return {
-    queue_resume_after_diagnosis: resumableQueue ? q.id : null,
+    // The queue worker refuses a failed pinned run before launching it. Once
+    // verification is recorded, the operator checks current inventory coverage.
+    queue_resume_id: stoppedQueue && continuationRecorded ? q.id : null,
+    queue_needs_review: Boolean(stoppedQueue && !continuationRecorded && row.status !== "running"),
     queue_id: q?.id ?? null,
     queue_status: q?.status ?? null,
     entry_status: entry?.status ?? null,

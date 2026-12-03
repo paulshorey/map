@@ -2,7 +2,7 @@
 
 The goal is to help someone find a place worth visiting by category, location and, for events, date. The next release should bring reviewed botanical gardens to the public map while preserving its campground coverage. This roadmap supersedes the October and November work orders. Use the [operations runbook](../data/ingestion-agents.md) for current queue state, commands and recovery.
 
-The [private dashboard roadmap](../apps/ingestion/README.md#run-history-and-operator-roadmap) covers worker monitoring, run history and recovery. On December 2 the MusicBrainz queue stopped during normalization on a location assessment input lineage mismatch, with RIDB pending. Start in **Unresolved runs** for the pinned queue, supervisor job and run evidence. Diagnose the lineage mismatch before resuming that queue.
+The [private dashboard roadmap](../apps/ingestion/README.md#run-history-and-operator-roadmap) covers worker monitoring, run history and recovery. On December 2 the MusicBrainz queue stopped on a location assessment input lineage mismatch, with RIDB pending. The run recorded the normalization stage, and the failed record attempt shown in the drawer was at match. Start in **Unresolved runs** for the pinned queue, supervisor job and run evidence. Diagnose the lineage mismatch before resuming that queue.
 
 ## Development baseline on December 1, 2026
 

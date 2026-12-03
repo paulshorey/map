@@ -137,17 +137,21 @@ again to verify exit.
 Expand **Recovery evidence** for the last scanned file version, matching local
 queue and supervisor receipts, and pinned commands. A queue waiting on the daily
 quota appears as an automatic wait only while its lock and current entry agree.
-A stopped queue may offer a copyable terminal resume command after diagnosis.
-The dashboard also identifies a changed extractor, changed file, or missing capture
-before suggesting queue recovery.
+A stopped queue can offer a terminal command after verification is recorded or
+when its pinned run is waiting for the daily quota. A failed run must be
+diagnosed first. The dashboard identifies a changed extractor, changed file,
+or missing capture. A stale heartbeat calls for checking current worker evidence.
+Missing equivalent verification means the dashboard has no matching receipt.
+Use the run drawer and inventory to decide whether more work is needed.
 
 **Recovered runs** links to the verification receipt. A verified resume has the
 same run ID and an earlier unsuccessful execution. A separate verification must
 postdate the stop, use the same file version, category and pipeline versions, and
 cover the requested scope. A whole-file request needs an unrestricted verified
-run with complete extraction evidence. A single-record request needs that
-record in the verified cohort. A bounded frozen cohort can also be covered by
-matching every record and observation. Verification describes the run's work
+run with a successful extraction or extraction-reuse receipt. A single-record
+request stopped before freezing its scope needs that record in the verified
+cohort. If a stop has a frozen cohort, the later run must verify every pinned
+record and observation. Verification describes the run's work
 at that time. Check the inventory for present-day file coverage.
 
 Use `GET /api/runs?view=unresolved` or `view=recovered`. Status filters and

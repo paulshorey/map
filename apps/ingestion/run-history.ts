@@ -66,6 +66,7 @@ type HistoryRow = {
   verified_at?: Date | null;
   source_version_state?: string;
   disposition?: string;
+  stale_heartbeat?: boolean;
 };
 
 // Use immutable database timestamps at native precision, including across resumes.
@@ -87,7 +88,7 @@ export async function listRuns(
        JOIN research_source_file_versions v ON v.id = r.source_file_version_id
        JOIN research_source_files f ON f.id = v.source_file_id
        LEFT JOIN LATERAL (
-         SELECT e.id, e.started_at, e.finished_at
+         SELECT e.id, e.started_at, e.finished_at, e.heartbeat_at
            FROM research_ingest_executions e WHERE e.run_id = r.id
           ORDER BY e.started_at DESC, e.id DESC LIMIT 1
        ) last ON true

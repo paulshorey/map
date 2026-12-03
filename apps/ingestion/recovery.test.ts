@@ -69,26 +69,36 @@ test("recovery commands require the current stopped queue, matching capture and 
     locks: { held: false, holder: null },
   };
   assert.equal(
-    ownerFor(incident, evidence).queue_resume_after_diagnosis,
+    ownerFor(incident, evidence).queue_resume_id,
     stopped.id,
   );
   assert.equal(
     ownerFor(incident, { ...evidence, locks: null })
-      .queue_resume_after_diagnosis,
+      .queue_resume_id,
     null,
   );
   assert.equal(
     ownerFor(
       { ...incident, source_version_state: "extractor_changed" },
       evidence,
-    ).queue_resume_after_diagnosis,
+    ).queue_resume_id,
     null,
   );
   assert.equal(
     ownerFor(incident, {
       ...evidence,
       local: { ...evidence.local, errors: ["unreadable"] },
-    }).queue_resume_after_diagnosis,
+    }).queue_resume_id,
     null,
   );
+  const failed = { ...incident, status: "failed", stop_reason: "stage_error" };
+  assert.equal(ownerFor(failed, evidence).queue_resume_id, null);
+  assert.equal(ownerFor(failed, evidence).queue_needs_review, true);
+  const verified = { ...failed, status: "succeeded", verified_run_id: failed.id };
+  assert.equal(ownerFor(verified, evidence).queue_resume_id, stopped.id);
+  assert.equal(ownerFor(verified, evidence).queue_needs_review, false);
+  const interrupted = { ...stopped, status: "stopped", entries: [{ ...stopped.entries[0]!, status: "pending" }] } satisfies QueueState;
+  const interruptedEvidence = { ...evidence, local: { ...local, queues: [interrupted] } };
+  assert.equal(ownerFor(failed, interruptedEvidence).queue_resume_id, null);
+  assert.equal(ownerFor(verified, interruptedEvidence).queue_resume_id, interrupted.id);
 });
