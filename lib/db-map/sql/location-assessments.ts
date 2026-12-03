@@ -79,9 +79,12 @@ export async function ensureLocationAssessment(
     [researchId],
   );
   const input = rows[0]?.input;
+  // Also true while a changed capture awaits normalization; the scheduler refreshes those first.
   if (!input?.observation_id || !input.normalization_id)
     throw Object.assign(
-      new Error("Location assessment input lineage mismatch"),
+      new Error(
+        `Location assessment input lineage mismatch for research POI ${researchId}`,
+      ),
       { code: "lineage_invalid" },
     );
   const assessment = assessLocation(input);
