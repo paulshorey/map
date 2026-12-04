@@ -603,6 +603,8 @@ const MEMBER_ORDER = "ORDER BY rs.trust DESC, rp.last_seen_at DESC, rp.id";
  * started a new canonical when null), without writing anything. Its only purpose is to
  * make the model call before the canonical lock is taken: inside an LLM memo, the later
  * locked build finds the answer waiting. A wrong guess costs nothing; the build asks again.
+ * Members are looked up by index: an OR across the join made every match scan all research
+ * rows in a parallel hash join, whose shared memory ran out under concurrent matches.
  */
 export async function prefetchDescription(
   client: Pick<PoolClient, "query">,
@@ -616,7 +618,10 @@ export async function prefetchDescription(
      LEFT JOIN research_canonical_memberships m
        ON m.research_poi_id = rp.id AND m.active AND m.canonical_poi_id = $1
      ${MEMBER_JOINS}
-     WHERE rp.is_poi AND rp.retired_at IS NULL AND (m.id IS NOT NULL OR rp.id = $2)
+     WHERE rp.is_poi AND rp.retired_at IS NULL AND rp.id IN (
+       SELECT research_poi_id FROM research_canonical_memberships
+       WHERE canonical_poi_id = $1 AND active
+       UNION SELECT $2::uuid)
      ${MEMBER_ORDER}`,
     [canonicalId, joiningId],
   );
