@@ -561,25 +561,17 @@ async function syncOccurrences(
     `DELETE FROM canonical_poi_occurrences WHERE poi_id = $1`,
     [canonicalId],
   );
-  // One statement; a later occurrence with the same start replaces an earlier one, as the
-  // former row-by-row upsert did.
-  const byStart = new Map(
-    occurrences.map((o) => [new Date(o.starts_at).getTime(), o] as const),
-  );
-  if (byStart.size)
+  // One statement. buildOccurrences already keeps one occurrence per start; typed arrays
+  // keep the driver's date handling, which JSON would not for years outside 1-9999.
+  if (occurrences.length)
     await client.query(
       `INSERT INTO canonical_poi_occurrences (poi_id, starts_at, ends_at, date_precision)
-       SELECT $1, o.starts_at, o.ends_at, o.date_precision
-       FROM json_populate_recordset(NULL::canonical_poi_occurrences, $2::json) o`,
+       SELECT $1, s, e, p FROM unnest($2::timestamptz[], $3::timestamptz[], $4::text[]) AS t(s, e, p)`,
       [
         canonicalId,
-        JSON.stringify(
-          [...byStart.values()].map((o) => ({
-            starts_at: o.starts_at,
-            ends_at: o.ends_at,
-            date_precision: o.date_precision,
-          })),
-        ),
+        occurrences.map((o) => o.starts_at),
+        occurrences.map((o) => o.ends_at),
+        occurrences.map((o) => o.date_precision),
       ],
     );
   return occurrences;
