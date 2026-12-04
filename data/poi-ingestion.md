@@ -522,7 +522,8 @@ additional scalar attributes. Malformed attribute/evidence arrays fail validatio
 and use the existing bounded JSON repair path.
 
 Unusable normalization output (invalid JSON/schema, empty final answer or truncation) gets
-one contextual repair; truncated/empty output uses a bounded larger final-answer allowance.
+one contextual repair; truncated/empty output uses a final-answer allowance four times the
+first (7,200 tokens), which is not part of the normalization cache identity.
 If a provider rejected `json_schema`, the separately audited `json_object` compatibility fallback
 also remains the format for output repair. A failed repair never starts another repair.
 After that repair, malformed JSON or invalid normalization fields become a quarantined
