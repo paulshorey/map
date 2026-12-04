@@ -149,8 +149,18 @@ export function mapGenericRecord(
 
   const sourceUrl = str(r.source_url) ?? str(r.detail_url) ?? str(r.url);
   const name = str(r.name) ?? str(r.title);
-  const lat = num(r.lat ?? r.latitude);
-  const lng = num(r.lng ?? r.lon ?? r.longitude);
+  // A point may also arrive as one object: { coordinates: { lat, lng } } (Viberate, UNESCO).
+  const point = (
+    r.coordinates &&
+    typeof r.coordinates === "object" &&
+    !Array.isArray(r.coordinates)
+      ? r.coordinates
+      : {}
+  ) as Record<string, unknown>;
+  const lat = num(r.lat ?? r.latitude ?? point.lat ?? point.latitude);
+  const lng = num(
+    r.lng ?? r.lon ?? r.longitude ?? point.lng ?? point.lon ?? point.longitude,
+  );
   const identity = identityFor(r, sourceUrl, name, lat, lng, options);
 
   let countryCode = str(r.country_code);

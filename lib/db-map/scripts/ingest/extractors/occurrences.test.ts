@@ -183,3 +183,35 @@ test("rows with no identity are dropped unless they are most of the file", () =>
   );
   assert.equal(tooManyRejected({ seen: 1, rejected: 1 }), true);
 });
+
+test("a point given as one coordinates object maps like flat lat/lng; flat fields win", () => {
+  const nested = mapGenericRecord(
+    {
+      uuid: "v1",
+      name: "Rock in Rio Brazil",
+      country_code: "BR",
+      coordinates: { lat: -22.98, lng: -43.41 },
+    },
+    { sourceSlug: "viberate" },
+  )!;
+  assert.deepEqual([nested.lat, nested.lng], [-22.98, -43.41]);
+  const spelled = mapGenericRecord(
+    {
+      id: "u1",
+      name: "Carnival",
+      coordinates: { latitude: "50.6", longitude: "3.8" },
+    },
+    { sourceSlug: "unesco" },
+  )!;
+  assert.deepEqual([spelled.lat, spelled.lng], [50.6, 3.8]);
+  const flat = mapGenericRecord(
+    { id: "f1", name: "Flat", lat: 1, lng: 2, coordinates: { lat: 9, lng: 9 } },
+    { sourceSlug: "x" },
+  )!;
+  assert.deepEqual([flat.lat, flat.lng], [1, 2]);
+  const none = mapGenericRecord(
+    { id: "n1", name: "None", coordinates: [1, 2] },
+    { sourceSlug: "x" },
+  )!;
+  assert.deepEqual([none.lat, none.lng], [undefined, undefined]);
+});

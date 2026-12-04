@@ -332,6 +332,8 @@ const FESTIVAL_SOURCES: SourceDefinition[] = [
       {
         pattern: "data/poi/music-festivals/apis/viberate_festivals.json",
         category: "music_festival",
+        // v2 reads the point from the nested coordinates object.
+        extractorVersion: "2",
       },
     ],
     normalizationProfile: "event",
