@@ -4,7 +4,40 @@ The goal is to help someone find a place worth visiting by category, location an
 
 ## Next work order for development
 
-**MusicBrainz shard 1 and RIDB campgrounds are imported and verified on development. Import the next files; until the query fix merges, start imports with parallel query off as section 2 describes.** RIDB finished at 11:52 UTC on December 3, and shard 1 was re-imported on extractor v3 by 12:43 UTC; both files read `complete` in inventory. The [private dashboard](../apps/ingestion/README.md#triage-a-stopped-run) exposes runs, verifiers and queue ownership. Read-only HERDS, Critical Stages and BGCI reviews can proceed in parallel.
+**An unattended import queue is running on development; check it first.** MusicBrainz shards 1–2, RIDB campgrounds and Viberate are imported. Resident Advisor was importing at 19:30 UTC on December 4, followed by MusicBrainz shards 3–16. The [private dashboard](../apps/ingestion/README.md#triage-a-stopped-run) exposes runs, verifiers and queue ownership.
+
+### 0. Import queue `f6b41cc2-78c1-4cf5-8c4f-aca5429fa355` (handoff, December 4)
+
+The queue runs as a detached process on the Mac. It needs no agent and survives a closed terminal or ended agent session, but not a reboot, a closed lid or loss of power; each import worker holds `caffeinate -i -s` while it runs. It waits out the daily LocationIQ quota (5,000 requests, reset 00:00 UTC) by itself, and each file's worker starts from the current checkout.
+
+- **Order:** MusicBrainz shard 2, Viberate, Resident Advisor, then MusicBrainz shards 03–16, one file at a time.
+- [x] **MusicBrainz shard 2** (run `79e3487f-bdaf-4267-8503-27e516e8ee7c`): `complete` at 09:08 UTC; 1,953 published, 47 unlocated drops, 148 located from related events. Three records quarantined on truncated model answers were retried in the same run and published.
+- [x] **Viberate** (run `00b50fca-76f5-4588-914a-d3615c60f743`): `complete` at 18:58 UTC. All 8,582 records are verified and published at Viberate's own points, with 0 excluded and 0 quarantined. 1,509 joined POIs that already had records from other sources and 7,073 are new, in 8,434 distinct POIs; 3,637 are dated 2025 or later. Normalization made 8,579 model requests, about $5.15. Extraction rejected two blank rows as `missing_source_record_id`.
+- [ ] **Resident Advisor** (run `d1e15abd-1578-4b10-8959-e5bde1d464d4`): at 19:30 UTC, 1,779 of 3,525 normalized and 923 verified.
+- [ ] **MusicBrainz shards 03–16:** pending, about 2,000 records each.
+- **Check state:** `pnpm --silent --filter @lib/db-map ingest:overview --json` (read `import_queue` and `worker_liveness`), or the dashboard on port 4201. The queue journal is `lib/db-map/.ingest-queues/f6b41cc2-78c1-4cf5-8c4f-aca5429fa355/` and each job's receipt is `lib/db-map/.ingest-jobs/<job>/result.json`. Agent shells need `DB_MAP_URL="$DB_MAP_DEV"`.
+- **If it stops as `needs_attention`:** run these from the primary checkout (queue start and resume refuse a worktree). Read the run's issues with `ingest:issues list --run <run> --json` and act only on those with `status: open`; the list also returns resolved issues, and retrying one resets finished work.
+  - Records quarantined with "Completion truncated by max_tokens" (about 1 in 1,000 MusicBrainz records):
+    1. Enter owned maintenance with `ingest:control maintenance enter --reason … --json`; the token is `maintenance.maintenance_token`.
+    2. Resolve each open issue with `ingest:issues resolve --issue <id> --maintenance-token <token> --action retry --reason …`.
+    3. Exit with `ingest:control maintenance exit --token <token>` (this command's flag is `--token`).
+    4. Resume the run with `ingest:supervise start -- --resume <run> --unlimited`.
+    5. Resume the queue with `ingest:import-queue resume --queue f6b41cc2-78c1-4cf5-8c4f-aca5429fa355` only after the job's `result.json` shows `succeeded` and inventory reads the file `complete`. If the same record truncates again, inspect it before another retry.
+  - A database connection timeout or SQLSTATE 53100: see the runbook's [troubleshooting table](../data/poi-ingestion.md#troubleshooting-and-optimization); confirm the inputs are unchanged and resume the same run.
+  - Anything else: diagnose before resuming.
+- [ ] **After the queue finishes, verify the files that slipped back.** When a later file's records join a POI, that POI gets a newer build than the earlier file's verification, and the earlier file drops from `complete` to `ready_to_verify`; shard 2 read 1,218 of 2,000 verified after Viberate. This is expected. Start one import queue listing only the files imported since December 3 (MusicBrainz shards 1–16, RIDB `facilities_with_addresses.csv`, Viberate and Resident Advisor) that inventory reads as `ready_to_verify` at that moment: the queue runs a `--from report` verification for each, reusing existing work without model calls. Check inventory first and leave out any file that reads `partial`, which the queue would treat as a full import. The 68 older `ready_to_verify` files from the December 1 baseline need their own review before verification.
+- [ ] Then update this roadmap with the Resident Advisor and MusicBrainz results and choose the next sources.
+
+**Fixes merged on December 4.**
+- [#123](https://github.com/paulshorey/map/pull/123): the description prefetch finds members by index, so the parallel-query workaround is no longer needed.
+- [#125](https://github.com/paulshorey/map/pull/125): the generic extractor reads a nested `coordinates` object, giving Viberate its points.
+- [#126](https://github.com/paulshorey/map/pull/126): a canonical rebuild writes its member rows in one statement per table. A match went from about 72 to 9 seconds, and throughput from about 180 to 1,400 records an hour.
+- [#127](https://github.com/paulshorey/map/pull/127): a truncated normalization's repair gets four times the first allowance.
+
+**Candidates reviewed and held.**
+- Festival Atlas (1,690) has no genre field, so it would file non-music festivals as music festivals.
+- ArbNet (2,733), IABG (2,115) and the international Wikipedia gardens (3,293) carry little or no location: ArbNet none, IABG only a country, and Wikipedia mostly a country, with non-gardens mixed in. Each record links to a page that has the location, so a capture pass would make them importable.
+- `unesco_ich_carnivals.json` takes its nested points only through a re-run with `--reprocess extract`.
 
 ### 1. What stopped the shard, and what the recovery showed
 
@@ -24,7 +57,7 @@ The goal is to help someone find a place worth visiting by category, location an
   - No record was dropped as unlocatable or quarantined. The file has 219 campground rows without coordinates.
   - On `dev.festival.earth`, Cove Creek (`10054711`) publishes at 734 Cove Creek Road, Quitman, from a precise address lookup. Moore (`236553`) publishes at the country fallback, flagged `general_location` and `missing_address`. 4,182 campgrounds are in the continental US viewport, 86 of them flagged `general_location`.
 - [x] **Country-level campground points stay** (owner decision, December 3). The 72 country-precision campgrounds all sit on one point near the centre of the United States. They carry `general_location`, so they can be found and improved later with the map API's `review=general_location` filter or the stored coordinate precision.
-- [ ] **Merge [PR #123](https://github.com/paulshorey/map/pull/123)**, which makes the description prefetch find members by index. It returns the same rows with index scans and no parallel plan, and its tests and CI pass. It is held on a one-line runbook correction from its review that has not been committed. Until it merges, start imports with `PGOPTIONS='-c max_parallel_workers_per_gather=0'`.
+- [x] [PR #123](https://github.com/paulshorey/map/pull/123) merged on December 4: the description prefetch finds members by index, so imports no longer need parallel query turned off.
 - [ ] Known gaps, none observed, listed under "Not covered" in PR #121: a changed record that normalizes as a non-POI or is quarantined, a snapshot retirement during extraction finalization, or `--from` past normalize can leave a stale sibling, and a sibling's rebuild then fails with `lineage_invalid` naming both IDs.
 
 ### 3. Verify discoverability on map-dev
@@ -33,7 +66,7 @@ The goal is to help someone find a place worth visiting by category, location an
   - **Date filtering ignores past editions.** The canonical stores four occurrences (2016, 2017 and two in June 2018), but the map's `from`/`to` filter reads only the canonical row's representative dates, so the festival is returned for June 2018 and not for 2016 or 2017. `canonical_poi_occurrences` is not read by the map query. This is a map query change.
   - **One festival, two venues.** The canonical merges seven records across three editions. Its displayed address is The Meteor (1 Victoria Street) while its primary point is geocoded from Zeal (9 Ward Lane).
 - [x] RIDB: see section 2.
-- **Choose the next file** now that both have terminal receipts and current whole-file coverage. Production promotion remains an operator decision after testing.
+- [x] Next files chosen on December 4; see section 0. Production promotion remains an operator decision after testing.
 
 ### 4. MusicBrainz events located from related events
 
@@ -57,7 +90,7 @@ Shard 1 had dropped 123 of 2,000 events as unlocatable. 48 have no place, area o
 | HERDS | Compare the 15 differing record–observation pairs in each of three 43-item frozen cohorts with their later verifiers. Deduplicate the review across runs. Record revised, intentionally removed and unexplained items, and keep exact-verification rules. |
 | Critical Stages | Apply the [existing historical-row review](critical-stages-repair.md) to the 241 rows. Keep the old run pinned and use a new run for eligible rows on the current extractor. |
 | BGCI | Review the five remaining retired records below as preparation for the garden release. |
-| Next file | Shard 1 and RIDB are complete. Compare published places, location quality, duplicates, failures and provider use. Shard 2 is ready on extractor v3 with the refresh ordering covered; merge PR #123 first, or start it with parallel query off. |
+| Next file | See section 0: queue `f6b41cc2-78c1-4cf5-8c4f-aca5429fa355` is importing Resident Advisor and MusicBrainz shards 3–16. After it, compare published places, location quality, duplicates, failures and provider use before choosing more sources. |
 | Dashboard | After a real recovery, add canonical and member identifiers to the run drawer if operators needed private logs to locate them. Consider a browser resume action once the drawer distinguishes failure, pause, quota wait and a verified file ready for queue advancement. |
 
 ## Development baseline on December 1, 2026
