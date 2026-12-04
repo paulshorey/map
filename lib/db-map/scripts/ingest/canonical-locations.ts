@@ -180,29 +180,36 @@ export async function writeCanonicalLocations(
     }
   const grouped = groupCanonicalLocations(rows, primary);
   await client.query("DELETE FROM canonical_poi_locations WHERE build_id = $1", [buildId]);
-  for (const g of grouped)
+  // One statement, so a canonical with many locations makes one round trip.
+  if (grouped.length)
     await client.query(
       `INSERT INTO canonical_poi_locations(id, canonical_poi_id, build_id, lat, lng, precision, specificity,
          kinds, origins, roles, label, is_primary, research_location_ids, research_poi_ids, sources, ordinal, queries)
-       VALUES ($16,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$17)`,
+       SELECT l.id, $1, $2, l.lat, l.lng, l.precision, l.specificity, l.kinds, l.origins, l.roles, l.label,
+         l.is_primary, l.research_location_ids, l.research_poi_ids, l.sources, l.ordinal, l.queries
+       FROM json_populate_recordset(NULL::canonical_poi_locations, $3::json) l`,
       [
         canonicalId,
         buildId,
-        g.lat,
-        g.lng,
-        g.precision,
-        g.specificity,
-        g.kinds,
-        g.origins,
-        g.roles,
-        g.label,
-        g.is_primary,
-        g.research_location_ids,
-        g.research_poi_ids,
-        g.sources,
-        g.ordinal,
-        canonicalLocationId(buildId, g.lat, g.lng),
-        g.queries,
+        JSON.stringify(
+          grouped.map((g) => ({
+            id: canonicalLocationId(buildId, g.lat, g.lng),
+            lat: g.lat,
+            lng: g.lng,
+            precision: g.precision,
+            specificity: g.specificity,
+            kinds: g.kinds,
+            origins: g.origins,
+            roles: g.roles,
+            label: g.label,
+            is_primary: g.is_primary,
+            research_location_ids: g.research_location_ids,
+            research_poi_ids: g.research_poi_ids,
+            sources: g.sources,
+            ordinal: g.ordinal,
+            queries: g.queries,
+          })),
+        ),
       ],
     );
   return grouped;

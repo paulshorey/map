@@ -1,7 +1,7 @@
 import { writeCanonicalLocations } from "./canonical-locations.js";
 import { refreshReviewFlags } from "../../sql/review-flags.js";
 import {
-  ensureLocationAssessment,
+  ensureLocationAssessments,
   publicationAwaitingLocationSql,
 } from "../../sql/location-assessments.js";
 import { LOCATION_ASSESSMENT_VERSION } from "./location-assessment.js";
@@ -561,20 +561,27 @@ async function syncOccurrences(
     `DELETE FROM canonical_poi_occurrences WHERE poi_id = $1`,
     [canonicalId],
   );
-  for (const occurrence of occurrences) {
+  // One statement; a later occurrence with the same start replaces an earlier one, as the
+  // former row-by-row upsert did.
+  const byStart = new Map(
+    occurrences.map((o) => [new Date(o.starts_at).getTime(), o] as const),
+  );
+  if (byStart.size)
     await client.query(
       `INSERT INTO canonical_poi_occurrences (poi_id, starts_at, ends_at, date_precision)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (poi_id, starts_at)
-       DO UPDATE SET ends_at = EXCLUDED.ends_at, date_precision = EXCLUDED.date_precision`,
+       SELECT $1, o.starts_at, o.ends_at, o.date_precision
+       FROM json_populate_recordset(NULL::canonical_poi_occurrences, $2::json) o`,
       [
         canonicalId,
-        occurrence.starts_at,
-        occurrence.ends_at,
-        occurrence.date_precision,
+        JSON.stringify(
+          [...byStart.values()].map((o) => ({
+            starts_at: o.starts_at,
+            ends_at: o.ends_at,
+            date_precision: o.date_precision,
+          })),
+        ),
       ],
     );
-  }
   return occurrences;
 }
 
@@ -673,17 +680,17 @@ export async function rebuildCanonicalPoi(
   }
 
   // Record the advisory assessment, then publish every plottable candidate.
-  for (const row of [...rows].sort((a, b) => a.id.localeCompare(b.id))) {
-    const assessment = await ensureLocationAssessment(client, row.id).catch(
-      (error) => {
-        // The failed transaction rolls back, so the error is the only record of where it was.
-        if (error?.code === "lineage_invalid")
-          error.message += ` (active member of canonical POI ${canonicalId})`;
-        throw error;
-      },
-    );
-    row.active_location_assessment_id = assessment.id;
-  }
+  const assessments = await ensureLocationAssessments(
+    client,
+    rows.map((row) => row.id),
+  ).catch((error) => {
+    // The failed transaction rolls back, so the error is the only record of where it was.
+    if (error?.code === "lineage_invalid")
+      error.message += ` (active member of canonical POI ${canonicalId})`;
+    throw error;
+  });
+  for (const row of rows)
+    row.active_location_assessment_id = assessments.get(row.id)!;
 
   // A member with a real name always wins over a generated one.
   let name = chooseText(rows, (row) => (hasGeneratedName(row) ? null : row.name), {
@@ -904,22 +911,27 @@ export async function rebuildCanonicalPoi(
     `DELETE FROM canonical_poi_build_inputs WHERE build_id = $1`,
     [builds[0]!.id],
   );
-  for (const row of rows) {
-    await client.query(
-      `INSERT INTO canonical_poi_build_inputs (
-         build_id, research_poi_id, normalization_id, geocode_id, embedding_id, membership_id, location_assessment_id
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [
-        builds[0]!.id,
-        row.id,
-        row.active_normalization_id,
-        row.active_geocode_id,
-        row.active_embedding_id,
-        row.membership_id,
-        row.active_location_assessment_id,
-      ],
-    );
-  }
+  // One statement per table: a rebuild of a large canonical otherwise makes a round trip
+  // per member while it holds the canonical writer lock.
+  await client.query(
+    `INSERT INTO canonical_poi_build_inputs (
+       build_id, research_poi_id, normalization_id, geocode_id, embedding_id, membership_id, location_assessment_id
+     ) SELECT $1, r.research_poi_id, r.normalization_id, r.geocode_id, r.embedding_id, r.membership_id, r.location_assessment_id
+     FROM json_populate_recordset(NULL::canonical_poi_build_inputs, $2::json) r`,
+    [
+      builds[0]!.id,
+      JSON.stringify(
+        rows.map((row) => ({
+          research_poi_id: row.id,
+          normalization_id: row.active_normalization_id,
+          geocode_id: row.active_geocode_id,
+          embedding_id: row.active_embedding_id,
+          membership_id: row.membership_id,
+          location_assessment_id: row.active_location_assessment_id,
+        })),
+      ),
+    ],
+  );
   // Every accepted location of every member, mapped (the primary point first).
   await writeCanonicalLocations(client, canonicalId, builds[0]!.id, rows, finalCoords);
   await client.query(

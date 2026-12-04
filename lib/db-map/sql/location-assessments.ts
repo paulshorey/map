@@ -123,6 +123,39 @@ export async function ensureLocationAssessment(
   return { ...assessment, id };
 }
 
+/**
+ * Caller owns the transaction. Lock every record in one statement (in ID order, as the
+ * per-record lock would), then assess only records whose active assessment no longer
+ * matches their inputs; the rest keep it. Returns each record's active assessment ID.
+ */
+export async function ensureLocationAssessments(
+  client: PoolClient,
+  researchIds: string[],
+): Promise<Map<string, string>> {
+  const ids = [...new Set(researchIds)].sort();
+  await client.query(
+    "SELECT id FROM research_pois WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE",
+    [ids],
+  );
+  const { rows } = await client.query<{
+    id: string;
+    current: boolean;
+    assessment_id: string | null;
+  }>(
+    `SELECT rp.id, ${currentLocationAssessmentSql()} AS current, rp.active_location_assessment_id AS assessment_id
+    FROM research_pois rp WHERE rp.id = ANY($1::uuid[])`,
+    [ids],
+  );
+  const assessments = new Map<string, string>();
+  for (const row of rows)
+    if (row.current && row.assessment_id)
+      assessments.set(row.id, row.assessment_id);
+  for (const id of ids)
+    if (!assessments.has(id))
+      assessments.set(id, (await ensureLocationAssessment(client, id)).id);
+  return assessments;
+}
+
 /** Derived location-review flag from stored evidence, so existing records need no backfill.
  * `missing_location`: no plottable point. `coarse_location_only`: every candidate is
  * city, region or country precision. Enrichment slots count only while bound to the active
