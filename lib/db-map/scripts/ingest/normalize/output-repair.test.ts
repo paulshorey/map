@@ -108,9 +108,9 @@ test("normalization retries truncated/empty output once with a bounded larger al
     respond(content!, finish!);
     await callNormalizer(db, row, "hash", "generic", "v1", {});
     assert.equal(requests.length, 2);
-    assert.ok(
-      Number(requests[1]!.max_tokens) > Number(requests[0]!.max_tokens),
-    );
+    const thinking = ingestConfig.llm.thinkingBudgetTokens;
+    assert.equal(Number(requests[0]!.max_tokens), 1800 + thinking);
+    assert.equal(Number(requests[1]!.max_tokens), 7200 + thinking);
   }
 });
 test("failed normalization repair cannot trigger a third request", async () => {

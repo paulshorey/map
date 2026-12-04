@@ -490,8 +490,10 @@ export async function callNormalizer(
     const repairOptions = {
       ...requestOptions,
       responseFormat: effectiveResponseFormat,
+      // The repair restates the whole answer. MusicBrainz events that cite many attributes
+      // can exceed twice the first allowance; the repair limit is not part of cache identity.
       maxTokens: incompleteOutput
-        ? NORMALIZATION_MAX_OUTPUT_TOKENS * 2
+        ? NORMALIZATION_MAX_OUTPUT_TOKENS * 4
         : requestOptions.maxTokens,
     };
     const repairId = await insertRequest(
