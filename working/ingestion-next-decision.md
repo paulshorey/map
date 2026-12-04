@@ -4,7 +4,35 @@ The goal is to help someone find a place worth visiting by category, location an
 
 ## Next work order for development
 
-**MusicBrainz shard 1 and RIDB campgrounds are imported and verified on development. Import the next files; until the query fix merges, start imports with parallel query off as section 2 describes.** RIDB finished at 11:52 UTC on December 3, and shard 1 was re-imported on extractor v3 by 12:43 UTC; both files read `complete` in inventory. The [private dashboard](../apps/ingestion/README.md#triage-a-stopped-run) exposes runs, verifiers and queue ownership. Read-only HERDS, Critical Stages and BGCI reviews can proceed in parallel.
+**An unattended import queue is running on development; check it first.** MusicBrainz shards 1–2, RIDB campgrounds and Viberate are imported. Resident Advisor was importing at 19:30 UTC on December 4, followed by MusicBrainz shards 3–16. The [private dashboard](../apps/ingestion/README.md#triage-a-stopped-run) exposes runs, verifiers and queue ownership.
+
+### 0. Import queue `f6b41cc2-78c1-4cf5-8c4f-aca5429fa355` (handoff, December 4)
+
+The queue runs as a detached process on the Mac. It needs no agent and survives a closed terminal or ended agent session, but not a reboot, a closed lid or loss of power; each import worker holds `caffeinate -i -s` while it runs. It waits out the daily LocationIQ quota (5,000 requests, reset 00:00 UTC) by itself, and each file's worker starts from the current checkout.
+
+- **Order:** MusicBrainz shard 2, Viberate, Resident Advisor, then MusicBrainz shards 03–16, one file at a time.
+- [x] **MusicBrainz shard 2** (run `79e3487f-bdaf-4267-8503-27e516e8ee7c`): `complete` at 09:08 UTC; 1,953 published, 47 unlocated drops, 148 located from related events. Three records quarantined on truncated model answers were retried in the same run and published.
+- [x] **Viberate** (run `00b50fca-76f5-4588-914a-d3615c60f743`): `complete` at 18:58 UTC. All 8,582 records are verified and published at Viberate's own points, with 0 excluded and 0 quarantined. 1,509 joined POIs that already had records from other sources and 7,073 are new, in 8,434 distinct POIs; 3,637 are dated 2025 or later. Normalization made 8,579 model requests, about $5.15. Extraction rejected two blank rows as `missing_source_record_id`.
+- [ ] **Resident Advisor** (run `d1e15abd-1578-4b10-8959-e5bde1d464d4`): at 19:30 UTC, 1,779 of 3,525 normalized and 923 verified.
+- [ ] **MusicBrainz shards 03–16:** pending, about 2,000 records each.
+- **Check state:** `pnpm --silent --filter @lib/db-map ingest:overview --json` (read `import_queue` and `worker_liveness`), or the dashboard on port 4201. The queue journal is `lib/db-map/.ingest-queues/f6b41cc2-78c1-4cf5-8c4f-aca5429fa355/` and each job's receipt is `lib/db-map/.ingest-jobs/<job>/result.json`. Agent shells need `DB_MAP_URL="$DB_MAP_DEV"`.
+- **If it stops as `needs_attention`:** read the run's issues with `ingest:issues list --run <run> --json`.
+  - Records quarantined with "Completion truncated by max_tokens" (about 1 in 1,000 MusicBrainz records): enter owned maintenance (`ingest:control maintenance enter --reason … --json`; the token is `maintenance.maintenance_token`), resolve each issue with `ingest:issues resolve --issue <id> --maintenance-token <token> --action retry --reason …`, exit maintenance, resume the run with `ingest:supervise start -- --resume <run> --unlimited`, then `ingest:import-queue resume --queue f6b41cc2-78c1-4cf5-8c4f-aca5429fa355` once it completes.
+  - A database connection timeout or SQLSTATE 53100: see the runbook's [troubleshooting table](../data/poi-ingestion.md#troubleshooting-and-optimization); confirm the inputs are unchanged and resume the same run.
+  - Anything else: diagnose before resuming.
+- [ ] **After the queue finishes, verify the files that slipped back.** When a later file's records join a POI, that POI gets a newer build than the earlier file's verification, and the earlier file drops from `complete` to `ready_to_verify`; shard 2 read 1,218 of 2,000 verified after Viberate. This is expected. Start one import queue listing every file that inventory shows as `ready_to_verify`: the queue runs a `--from report` verification for each, reusing existing work without model calls.
+- [ ] Then update this roadmap with the Resident Advisor and MusicBrainz results and choose the next sources.
+
+**Fixes merged on December 4.**
+- [#123](https://github.com/paulshorey/map/pull/123): the description prefetch finds members by index, so the parallel-query workaround is no longer needed.
+- [#125](https://github.com/paulshorey/map/pull/125): the generic extractor reads a nested `coordinates` object, giving Viberate its points.
+- [#126](https://github.com/paulshorey/map/pull/126): a canonical rebuild writes its member rows in one statement per table. A match went from about 72 to 9 seconds, and throughput from about 180 to 1,400 records an hour.
+- [#127](https://github.com/paulshorey/map/pull/127): a truncated normalization's repair gets four times the first allowance.
+
+**Candidates reviewed and held.**
+- Festival Atlas (1,690) has no genre field, so it would file non-music festivals as music festivals.
+- ArbNet (2,733), IABG (2,115) and the international Wikipedia gardens (3,293) carry little or no location: ArbNet none, IABG only a country, and Wikipedia mostly a country, with non-gardens mixed in. Each record links to a page that has the location, so a capture pass would make them importable.
+- `unesco_ich_carnivals.json` takes its nested points only through a re-run with `--reprocess extract`.
 
 ### 1. What stopped the shard, and what the recovery showed
 
