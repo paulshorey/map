@@ -4,7 +4,7 @@ The goal is to help someone find a place worth visiting by category, location an
 
 ## Next work order for development
 
-**An unattended import queue is running on development; check it first.** MusicBrainz shards 1–2, RIDB campgrounds and Viberate are imported. Resident Advisor was importing at 19:30 UTC on December 4, followed by MusicBrainz shards 3–16. The [private dashboard](../apps/ingestion/README.md#triage-a-stopped-run) exposes runs, verifiers and queue ownership.
+**Check the saved development import queue first.** The December 12 inspection confirmed successful imports for MusicBrainz shards 1–8, RIDB campgrounds, Viberate and Resident Advisor. The saved queue stopped on shard 9, with shards 10–16 pending. The [private dashboard](../apps/ingestion/README.md#triage-a-stopped-run) exposes runs, verifiers and queue ownership.
 
 ### 0. Import queue `f6b41cc2-78c1-4cf5-8c4f-aca5429fa355` (handoff, December 4)
 
@@ -13,8 +13,9 @@ The queue runs as a detached process on the Mac. It needs no agent and survives 
 - **Order:** MusicBrainz shard 2, Viberate, Resident Advisor, then MusicBrainz shards 03–16, one file at a time.
 - [x] **MusicBrainz shard 2** (run `79e3487f-bdaf-4267-8503-27e516e8ee7c`): `complete` at 09:08 UTC; 1,953 published, 47 unlocated drops, 148 located from related events. Three records quarantined on truncated model answers were retried in the same run and published.
 - [x] **Viberate** (run `00b50fca-76f5-4588-914a-d3615c60f743`): `complete` at 18:58 UTC. All 8,582 records are verified and published at Viberate's own points, with 0 excluded and 0 quarantined. 1,509 joined POIs that already had records from other sources and 7,073 are new, in 8,434 distinct POIs; 3,637 are dated 2025 or later. Normalization made 8,579 model requests, about $5.15. Extraction rejected two blank rows as `missing_source_record_id`.
-- [ ] **Resident Advisor** (run `d1e15abd-1578-4b10-8959-e5bde1d464d4`): at 19:30 UTC, 1,779 of 3,525 normalized and 923 verified.
-- [ ] **MusicBrainz shards 03–16:** pending, about 2,000 records each.
+- [x] **Resident Advisor** (run `d1e15abd-1578-4b10-8959-e5bde1d464d4`) and **MusicBrainz shards 03–08** recorded success in the queue. Recheck current coverage after later canonical builds.
+- [ ] **MusicBrainz shard 09** (run `4d8c7ba4-6ca5-4423-b60e-3ff41295310d`, execution `705919d4-18ad-49f3-b464-34189db9e7c1`, job `b0e8479a-d818-4b20-a984-479e08b5192d`) stopped with two match records quarantined on truncated description fusion. Of 2,000 verify tasks, 1,810 had succeeded, 188 were skipped and two were pending. Check the two issues by ID `706610f5-f765-43b1-9b3b-5fcf637e66c8` and `2e2ff012-2911-4683-bb60-140a53cf0d46`. The issues CLI lists the latest 20, which can omit open issues when there are many recorded exclusions. Resume this run after resolving the two open quarantines and confirming the file and checkpoints. Require current whole-file coverage before handing back to the queue.
+- [ ] **MusicBrainz shards 10–16** remain at their saved positions in the queue.
 - **Check state:** `pnpm --silent --filter @lib/db-map ingest:overview --json` (read `import_queue` and `worker_liveness`), or the dashboard on port 4201. The queue journal is `lib/db-map/.ingest-queues/f6b41cc2-78c1-4cf5-8c4f-aca5429fa355/` and each job's receipt is `lib/db-map/.ingest-jobs/<job>/result.json`. Agent shells need `DB_MAP_URL="$DB_MAP_DEV"`.
 - **If it stops as `needs_attention`:** run these from the primary checkout (queue start and resume refuse a worktree). Read the run's issues with `ingest:issues list --run <run> --json` and act only on those with `status: open`; the list also returns resolved issues, and retrying one resets finished work.
   - Records quarantined with "Completion truncated by max_tokens" (about 1 in 1,000 MusicBrainz records):
@@ -87,10 +88,10 @@ Shard 1 had dropped 123 of 2,000 events as unlocatable. 48 have no place, area o
 
 | Review | Next decision |
 | --- | --- |
-| HERDS | Compare the 15 differing record–observation pairs in each of three 43-item frozen cohorts with their later verifiers. Deduplicate the review across runs. Record revised, intentionally removed and unexplained items, and keep exact-verification rules. |
+| HERDS | December 12 read-back found 15 distinct replacement observations across the three predecessor runs. All 15 match the original raw and captured content hashes and are currently active. The later verifier marked 13 as ready and published and two as non-POI. The historical run receipts still refer to earlier observation IDs. No record repair is indicated by this comparison. |
 | Critical Stages | Apply the [existing historical-row review](critical-stages-repair.md) to the 241 rows. Keep the old run pinned and use a new run for eligible rows on the current extractor. |
 | BGCI | Review the five remaining retired records below as preparation for the garden release. |
-| Next file | See section 0: queue `f6b41cc2-78c1-4cf5-8c4f-aca5429fa355` is importing Resident Advisor and MusicBrainz shards 3–16. After it, compare published places, location quality, duplicates, failures and provider use before choosing more sources. |
+| Next file | See section 0: continue queue `f6b41cc2-78c1-4cf5-8c4f-aca5429fa355` from shard 9. After it, compare published places, location quality, duplicates, failures and provider use before choosing more sources. |
 | Dashboard | After a real recovery, add canonical and member identifiers to the run drawer if operators needed private logs to locate them. Consider a browser resume action once the drawer distinguishes failure, pause, quota wait and a verified file ready for queue advancement. |
 
 ## Development baseline on December 1, 2026

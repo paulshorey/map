@@ -16,7 +16,7 @@ import { CANONICAL_WRITER_LOCK } from "../../lib/ingestion/locks.js";
 import { currentAttempt } from "./execution.js";
 import { isProviderRunaway } from "./provider-guard.js";
 import type { PoolClient } from "pg";
-import { chat, type ChatOptions } from "./providers/llm.js";
+import { chat, LlmError, type ChatOptions } from "./providers/llm.js";
 import { memoizedLlm } from "./llm-memo.js";
 import { getSourceDefinition } from "./sources.js";
 import { isWithinProximityBox, proximityDegFor } from "./match/anchors.js";
@@ -384,9 +384,16 @@ async function chooseDescription(
       maxTokens: 700,
     };
     // The answer depends only on this request, so it may be fetched before the lock is taken.
-    const fused = await memoizedLlm("description_fusion", request, () =>
-      chat(request),
-    );
+    const fused = await memoizedLlm("description_fusion", request, async () => {
+      try {
+        return await chat(request);
+      } catch (error) {
+        if (!(error instanceof LlmError) || error.result?.finishReason !== "length")
+          throw error;
+        // Retry within the deferred call so both requests run outside the writer lock.
+        return chat({ ...request, maxTokens: 2800 });
+      }
+    });
     const introduced = [...extractUrls(fused)].filter(
       (url) => !allowedUrls.has(url),
     );
